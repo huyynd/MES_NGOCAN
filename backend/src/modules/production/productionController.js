@@ -17,6 +17,7 @@ const { isNewFlow, RUN_TASK_STATUSES, hasIssuedMaterials, assertCanRun, assertCa
 // Thành phẩm (bao bì) luôn tính theo Cắt, kể cả khi chưa có dòng Cắt — khớp finalStageOf() (cần alias p = products).
 const FINAL_STAGE = require('../../core/lib/finalStage').finalStageSql('po.id'); // định nghĩa chung
 const { producedFromTasks } = require('../../core/lib/finalStage');
+const { syncOrderStatusFromProduction } = require('../../core/lib/orderStatus');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const { qtyError, roundQty } = require('../../core/lib/qty');
 const { clientMessage } = require('../../core/lib/validate'); // 500: câu chung, không lộ chi tiết CSDL
@@ -340,7 +341,7 @@ function orderStructureError(productType, stages, productTypes) {
  */
 async function recomputeOrder(client, poId, opts = {}) {
   const ord = (await client.query(
-    `SELECT po.id, po.nvl_strict, po.quantity, po.sales_order_id, po.sales_order_item_id, po.inventory_posted, po.posted_qty, p.product_type, p.product_types
+    `SELECT po.id, po.nvl_strict, po.quantity, po.sales_order_id, po.sales_order_item_id, po.inventory_posted, po.posted_qty, po.close_reason, p.product_type, p.product_types
      FROM production_orders po LEFT JOIN products p ON p.id = po.product_id WHERE po.id = $1`, [poId])).rows[0];
   if (!ord) return;
   const tks = (await client.query(`SELECT stage, status, quantity, actual_qty FROM production_tasks WHERE production_order_id = $1`, [poId])).rows;
@@ -366,6 +367,12 @@ async function recomputeOrder(client, poId, opts = {}) {
   // Chỉ cập nhật nếu có kết quả tính toán VÀ trạng thái hiện tại không phải do người dùng đặt thủ công
   // QT2: lệnh mới chưa xuất NVL không TỰ lên "Đang sản xuất" từ trạng thái chưa chạy (đang chạy / Hoàn thành mở lại thì giữ như cũ).
   if (poStatus === 'Đang sản xuất' && cur !== 'Đang sản xuất' && cur !== 'Hoàn thành' && !(await hasIssuedMaterials(client, ord))) poStatus = null;
+  // R5 — NGOẠI LỆ CÓ CHỦ Ý của quyết định 1 ("không sửa recomputeOrder"), phạm vi đúng MỘT ý:
+  // lệnh đã ĐÓNG THỦ CÔNG (close_reason IS NOT NULL) thì không đổi trạng thái lệnh. Thiếu guard này,
+  // lệnh đóng tay ở 60–90% sẽ bị kéo về "Đang sản xuất" ở lần tính kế tiếp → R5 vô nghĩa.
+  // Vẫn đồng bộ posted_qty + ngày dòng đơn + trạng thái đơn như cũ (chỉ chặn đúng câu UPDATE status).
+  // Sau "Hủy hoàn thành" close_reason về NULL → lệnh đủ SL + hết NVL tự "Hoàn thành" lại (hành vi đã chốt ở R5).
+  if (ord.close_reason != null) poStatus = null;
   if (poStatus && !MANUAL_STATUSES.has(cur)) await client.query(`UPDATE production_orders SET status = $1 WHERE id = $2`, [poStatus, poId]);
   // Ghi kho KHÔNG còn làm ở đây: kho ghi theo sự kiện khi dòng hoàn thành (completeTasks → postTaskStock).
   // Chỉ đồng bộ lại posted_qty cấp lệnh (hiển thị/tương thích) = tổng posted_qty các lần công đoạn cuối.
@@ -398,23 +405,9 @@ async function recomputeOrder(client, poId, opts = {}) {
     }
   }
 
-  if (ord.sales_order_id) {
-    const agg = (await client.query(`
-      SELECT COUNT(*)::int AS total,
-             COUNT(*) FILTER (WHERE status = 'Hoàn thành')::int AS done,
-             COUNT(*) FILTER (WHERE status IN ('Đang sản xuất','Hoàn thành'))::int AS active
-      FROM production_orders WHERE sales_order_id = $1 AND is_deleted = FALSE`, [ord.sales_order_id])).rows[0];
-    const pending = (await client.query(
-      `SELECT COUNT(*)::int AS n FROM sales_order_items WHERE sales_order_id = $1 AND is_planned = FALSE`, [ord.sales_order_id])).rows[0].n;
-    let soStatus = null;
-    // SX xong toàn bộ → "Hoàn thành sản xuất" (các khâu giao hàng/thanh toán quản lý tiếp sau đó)
-    if (agg.total > 0 && agg.done === agg.total && pending === 0) soStatus = 'Hoàn thành sản xuất';
-    else if (agg.active > 0) soStatus = 'Đang sản xuất';
-    // Không tự đè khi đơn đã sang khâu giao hàng/thanh toán
-    if (soStatus) await client.query(
-      `UPDATE sales_orders SET status = $1 WHERE id = $2 AND is_deleted = FALSE
-         AND status IN ('Mới','Đang sản xuất','Hoàn thành sản xuất')`, [soStatus, ord.sales_order_id]);
-  }
+  // Trạng thái đơn suy từ các lệnh: tách sang core/lib/orderStatus.js (2026-12-01) để đóng đơn hàng dùng chung
+  // một định nghĩa — hành vi giữ nguyên tuyệt đối (không tự đè khi đơn đã sang khâu giao hàng/thanh toán).
+  if (ord.sales_order_id) await syncOrderStatusFromProduction(client, ord.sales_order_id);
   return { produced, status: poStatus };
 }
 
@@ -1403,6 +1396,13 @@ exports.saveTasks = async (req, res) => {
     if (illegalDone) {
       return bail(400, `Dùng nút "Hoàn thành" để hoàn thành dòng ${illegalDone.stage} — không đặt trạng thái Hoàn thành khi lưu phân công.`);
     }
+    // Lệnh mới chưa xuất NVL → không thêm dòng Thổi/Cắt mới (chưa có NVL thì chưa xếp việc).
+    // Dòng tạo sẵn khi lập lệnh vẫn sửa được; chặn ghi SL thật vẫn ở QT3 bên dưới + recordRolls.
+    const prevCodes = new Set(prevRows.map((r) => r.task_code));
+    if (isNewFlow(po) && tasks.some((t) => !t.task_code || !prevCodes.has(t.task_code)) && !(await hasIssuedMaterials(client, po))) {
+      return bail(400, `Lệnh ${po.order_code} chưa xuất NVL nên chưa thêm dòng Thổi/Cắt được. `
+        + "Vào mục 'Nguyên vật liệu cần cung cấp' → bấm 'Yêu cầu NVL' trước, rồi mới phân công thêm.");
+    }
     // QT2: dòng mới / dòng đổi sang trạng thái chạy → lệnh mới phải đã xuất NVL (dòng đang chạy sẵn giữ nguyên thì không xét)
     const prevStatus = new Map(prevRows.map((r) => [r.task_code, r.status]));
     if (tasks.some((t) => !doneByCode.has(t.task_code) && RUN_TASK_STATUSES.has(t.status) && prevStatus.get(t.task_code) !== t.status)) {
@@ -1590,13 +1590,17 @@ exports.reopenTask = async (req, res) => {
     await client.query('BEGIN');
     const bail = async (code, message) => { await client.query('ROLLBACK'); return res.status(code).json({ message }); };
     const row = (await client.query(
-      `SELECT t.*, po.order_code, po.product_id, po.specs, p.product_type
+      `SELECT t.*, po.order_code, po.product_id, po.specs, po.sales_order_id, p.product_type
        FROM production_tasks t
        JOIN production_orders po ON po.id = t.production_order_id AND po.is_deleted = FALSE
        JOIN products p ON p.id = po.product_id
        WHERE t.id = $1 FOR UPDATE OF t, po`, [taskId])).rows[0];
     if (!row) return bail(404, 'Không tìm thấy dòng phân công');
     if (row.status !== 'Hoàn thành') return bail(400, 'Dòng chưa Hoàn thành — không cần hủy.');
+    // Tiêu chí 15 (R5): đơn đã đóng thì phải "Hủy hoàn thành" ĐƠN trước — mở từ ngoài vào trong.
+    // Cùng câu chặn với "Hủy hoàn thành" cấp lệnh (closingController._closedOrderBlock).
+    const soBlock = await require('./closingController')._closedOrderBlock(client, row.sales_order_id);
+    if (soBlock) return bail(400, soBlock);
 
     const q = Number(row.posted_qty) || 0;
     const specs = row.specs || {};
@@ -1687,3 +1691,5 @@ exports.reopenTask = async (req, res) => {
 exports.SELECT_JOIN = SELECT_JOIN;
 // Test race (tests/rolls.race.test.js) gọi trực tiếp để điều khiển 2 transaction.
 exports._postTaskStock = postTaskStock;
+// R5 (closingController): dùng lại recomputeOrder, không nhân bản code tính trạng thái lệnh.
+exports._recomputeOrder = recomputeOrder;

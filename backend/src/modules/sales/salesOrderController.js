@@ -87,7 +87,10 @@ exports.getById = async (req, res) => {
       else { delete row.unit_price; row.amount = undefined; } // ẩn giá phía server nếu không có quyền
       return row;
     }));
-    res.json({ ...rows[0], items: enriched, ...(showAmt ? { total_amount: totalAmount } : {}) });
+    // R6: thông tin cho nút "Đóng" / "Hủy hoàn thành" (quyền, khoảng ngày, lệnh SX còn chặn) — đội E
+    // làm mờ nút + ghi chú từ đây, không cần API riêng.
+    const info = await closeInfo(req, req.params.id);
+    res.json({ ...rows[0], items: enriched, ...info, ...(showAmt ? { total_amount: totalAmount } : {}) });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy chi tiết đơn hàng' }); }
 };
 
@@ -126,6 +129,7 @@ exports.deliverableOrders = async (req, res) => {
                 WHERE it2.sales_order_id = so.id AND ${moneyNoteFilter('dn')}) AS delivered_total
       FROM sales_orders so
       WHERE so.customer_id = $1 AND so.is_deleted = FALSE
+        AND so.close_reason IS NULL   -- R6: đơn đã đóng thì dòng chưa giao KHÔNG còn ở "Hàng giao được"
         AND so.status IN ('Đang sản xuất','Hoàn thành sản xuất','Chuyển hàng 1 phần','Đang vận chuyển')
       ORDER BY so.created_at DESC`, [req.params.id]);
     const data = rows
@@ -255,6 +259,15 @@ exports.update = async (req, res) => {
       }
     }
     await client.query('BEGIN');
+    // R6: đơn đã đóng thủ công thì KHÔNG sửa được — sửa SL đặt / dòng hàng sau khi đóng sẽ làm sai
+    // số chốt unshipped_qty / unshipped_amount. Muốn sửa thì "Hủy hoàn thành" trước.
+    const closed = (await client.query(
+      `SELECT order_code FROM sales_orders WHERE id = $1 AND is_deleted = FALSE AND close_reason IS NOT NULL`,
+      [req.params.id])).rows[0];
+    if (closed) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: `Đơn ${closed.order_code} đã đóng — "Hủy hoàn thành" đơn trước khi sửa.`, code: 'ORDER_CLOSED' });
+    }
     const fields = ['customer_id', 'order_date', 'due_date', 'status', 'note', 'material_type', 'priority', 'mix_ratio', 'has_vat'];
     const cols = [], vals = []; let i = 1;
     for (const f of fields) if (b[f] !== undefined) {
@@ -287,3 +300,210 @@ exports.remove = async (req, res) => {
     res.json({ message: 'Đã xóa đơn hàng' });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi xóa' }); }
 };
+
+// ───────────────────────────────────────────────────────────────────────────────
+// R6 — ĐÓNG ĐƠN HÀNG GIAO THIẾU (Đội C)
+// Quyết định 14: CHỈ MỘT thao tác "Đóng" + close_reason + ghi chú. Không có cờ "giao thiếu" riêng.
+// Luồng này TUYỆT ĐỐI KHÔNG gọi applyStock và không sinh dòng inventory_transactions (tiêu chí 14):
+// thành phẩm dư khách không lấy vẫn nằm nguyên ở kho, chỉ thôi bị ràng buộc với đơn (dòng chưa giao
+// rời khỏi "Hàng giao được") nên tự nhiên thành tồn tự do, bán cho khách khác bằng phiếu giao mới.
+// Công nợ KHÔNG đổi (R7): vẫn = SL thực giao × đơn giá, nguồn duy nhất là receivableTotals().
+const { hasAppPerm } = require('../../core/requireAuth');
+const { currentUser } = require('../../core/requestContext');
+// Khoảng ngày chốt cuối tháng: hàm dùng chung do Đội B viết (core/lib/monthClose.js) — không nhân bản.
+const { assertCloseWindow, closeWindowOpen, closeWindowErrorResponse } = require('../../core/lib/monthClose');
+// Quy tắc trạng thái đơn theo LSX: tách từ recomputeOrder, do Đội B viết (core/lib/orderStatus.js).
+const { statusFromProductionOrders } = require('../../core/lib/orderStatus');
+// Trạng thái đơn theo GIAO HÀNG: dùng lại đúng hàm của phiếu giao, không chép công thức.
+const { updateOrderStatusAfterDelivery } = require('./deliveryController');
+
+const CLOSE_REASONS = ['du_dung_sai', 'khach_khong_lay', 'khac'];
+const CLOSE_NOTE_MAX = 500;
+const NO_PERM = 'Bạn không có quyền thực hiện thao tác này';
+
+// Ghi chú đóng / mở đơn: NFC → trim → rỗng thành null. Trả { value } hoặc { error }.
+function cleanCloseNote(v) {
+  if (v === undefined || v === null) return { value: null };
+  if (typeof v !== 'string') return { error: 'Ghi chú không hợp lệ.' };
+  const s = v.normalize('NFC').trim();
+  if (!s) return { value: null };
+  if ([...s].length > CLOSE_NOTE_MAX) return { error: `Ghi chú quá dài (tối đa ${CLOSE_NOTE_MAX} ký tự).` };
+  return { value: s };
+}
+
+// SL đặt / đã giao / chưa giao của từng dòng đơn. "Đã giao" chỉ tính phiếu đã giao (moneyNoteFilter) —
+// KHÔNG tự viết điều kiện trạng thái phiếu. Giao vượt → chưa giao kẹp về 0 (giao vượt chỉ cảnh báo).
+async function unshippedLines(conn, salesOrderId) {
+  const { rows } = await conn.query(`
+    SELECT it.id, it.unit, it.quantity AS ordered, it.unit_price,
+           COALESCE((SELECT SUM(COALESCE(di.actual_quantity, di.quantity) - di.returned_qty)
+                       FROM delivery_note_items di
+                       JOIN delivery_notes dn ON dn.id = di.delivery_note_id
+                      WHERE di.sales_order_item_id = it.id AND ${moneyNoteFilter('dn')}), 0) AS delivered
+      FROM sales_order_items it WHERE it.sales_order_id = $1 ORDER BY it.id`, [salesOrderId]);
+  return rows.map((r) => {
+    const ordered = Number(r.ordered || 0);
+    const delivered = Number(r.delivered || 0);
+    const unshipped = Math.max(0, ordered - delivered);
+    return {
+      id: r.id, unit: r.unit, quantity: ordered, delivered_qty: delivered,
+      unshipped_qty: Number(unshipped.toFixed(2)), unit_price: Number(r.unit_price || 0),
+    };
+  });
+}
+
+// Lệnh SX của đơn chưa ở "Hoàn thành" / "Đã hủy" (quyết định 15) — trả mảng mã lệnh.
+async function blockingProductionOrders(conn, salesOrderId) {
+  const { rows } = await conn.query(
+    `SELECT order_code FROM production_orders
+      WHERE sales_order_id = $1 AND is_deleted = FALSE AND status NOT IN ('Hoàn thành', 'Đã hủy')
+      ORDER BY order_code`, [salesOrderId]);
+  return rows.map((r) => r.order_code);
+}
+
+// POST /api/sales-orders/:id/close — đóng đơn giao thiếu.
+// Quyền production.close_period + trong khoảng ngày chốt cuối tháng (quyết định 2, 3).
+exports.close = async (req, res) => {
+  if (!hasAppPerm(req, 'production', 'close_period')) return res.status(403).json({ message: NO_PERM });
+  const reason = typeof req.body?.close_reason === 'string' ? req.body.close_reason.trim() : '';
+  if (!CLOSE_REASONS.includes(reason)) return res.status(400).json({ message: 'Vui lòng chọn lý do đóng đơn.' });
+  const n = cleanCloseNote(req.body?.close_note);
+  if (n.error) return res.status(400).json({ message: n.error });
+  const who = currentUser();
+  const client = await db.pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Cổng duy nhất cho thao tác Đóng: ngoài khoảng ngày → CloseWindowError (400). Câu thông báo do
+    // monthClose.js của Đội B viết (nêu rõ khoảng ngày + chỗ sửa cấu hình) — không viết câu riêng.
+    await assertCloseWindow(client);
+    const so = (await client.query(
+      `SELECT id, order_code, status, close_reason FROM sales_orders
+        WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [req.params.id])).rows[0];
+    if (!so) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy đơn hàng' }); }
+    if (so.close_reason) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: `Đơn ${so.order_code} đã đóng — "Hủy hoàn thành" đơn trước nếu muốn đóng lại.` });
+    }
+    if (so.status === 'Đã hủy') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: `Đơn ${so.order_code} đã hủy — không đóng được.` });
+    }
+    const blocking = await blockingProductionOrders(client, so.id);
+    if (blocking.length) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        message: `Còn lệnh sản xuất chưa hoàn thành: ${blocking.join(', ')} — hoàn thành hoặc hủy các lệnh này trước khi đóng đơn.`,
+        code: 'PRODUCTION_PENDING', production_orders: blocking,
+      });
+    }
+    // SL chưa giao lưu THEO TỪNG DÒNG (đơn vị mỗi dòng khác nhau: KG / CÁI / CUỘN — quy ước: đơn vị luôn tách).
+    const lines = await unshippedLines(client, so.id);
+    for (const l of lines) {
+      await client.query(`UPDATE sales_order_items SET unshipped_qty = $1 WHERE id = $2`, [l.unshipped_qty, l.id]);
+    }
+    // Tiền thì cộng được → 1 cột tổng ở đơn, TRƯỚC VAT (như mọi chỗ tính tiền của money.js).
+    const amount = Number(lines.reduce((s, l) => s + l.unshipped_qty * l.unit_price, 0).toFixed(2));
+    await client.query(
+      `UPDATE sales_orders SET status = 'Hoàn thành', close_reason = $1, close_note = $2,
+              closed_by = $3, closed_by_name = $4, closed_at = now(), unshipped_amount = $5, updated_at = now()
+        WHERE id = $6`,
+      [reason, n.value, who?.id || null, who?.name || null, amount, so.id]);
+    await client.query(
+      `INSERT INTO sales_order_close_log (sales_order_id, action, close_reason, note, unshipped_snapshot, acted_by, acted_by_name)
+       VALUES ($1, 'close', $2, $3, $4::jsonb, $5, $6)`,
+      [so.id, reason, n.value,
+       JSON.stringify(lines.map((l) => ({ item_id: l.id, unit: l.unit, ordered: l.quantity, delivered: l.delivered_qty, unshipped: l.unshipped_qty }))),
+       who?.id || null, who?.name || null]);
+    await client.query('COMMIT');
+    const showAmt = canViewAmounts(req);
+    res.json({
+      message: `Đã đóng đơn ${so.order_code}.`,
+      id: so.id, order_code: so.order_code, status: 'Hoàn thành',
+      close_reason: reason, close_note: n.value, closed_by_name: who?.name || null,
+      items: lines.map((l) => ({
+        id: l.id, unit: l.unit, quantity: l.quantity, delivered_qty: l.delivered_qty, unshipped_qty: l.unshipped_qty,
+        ...(showAmt ? { unit_price: l.unit_price } : {}),
+      })),
+      ...(showAmt ? { unshipped_amount: amount } : {}),
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (closeWindowErrorResponse(res, err)) return; // cùng lối stockErrorResponse
+    console.error(err); res.status(500).json({ message: 'Lỗi khi đóng đơn hàng' });
+  } finally { client.release(); }
+};
+
+// POST /api/sales-orders/:id/reopen — "Hủy hoàn thành" đơn đã đóng thủ công.
+// Chỉ cần quyền production.close_period, KHÔNG bị giới hạn khoảng ngày (quyết định 9).
+exports.reopen = async (req, res) => {
+  if (!hasAppPerm(req, 'production', 'close_period')) return res.status(403).json({ message: NO_PERM });
+  const n = cleanCloseNote(req.body?.note);
+  if (n.error) return res.status(400).json({ message: n.error });
+  const who = currentUser();
+  const client = await db.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const so = (await client.query(
+      `SELECT id, order_code, status, close_reason, close_note, closed_at FROM sales_orders
+        WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [req.params.id])).rows[0];
+    if (!so) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy đơn hàng' }); }
+    // close_reason IS NULL = chưa đóng thủ công (đơn tự "Hoàn thành" theo giao hàng không ghi cột này).
+    if (!so.close_reason) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: `Đơn ${so.order_code} không phải đơn đóng thủ công — không có gì để "Hủy hoàn thành".` });
+    }
+    const snapshot = (await client.query(
+      `SELECT id, unit, quantity, unshipped_qty FROM sales_order_items WHERE sales_order_id = $1 ORDER BY id`, [so.id])).rows;
+    // Xoá đủ CẢ 5 cột cờ đóng + số chốt (DB không có CHECK "closed_at ⇔ close_reason").
+    await client.query(
+      `UPDATE sales_orders SET close_reason = NULL, close_note = NULL, closed_by = NULL, closed_by_name = NULL,
+              closed_at = NULL, unshipped_amount = NULL, updated_at = now() WHERE id = $1`, [so.id]);
+    await client.query(`UPDATE sales_order_items SET unshipped_qty = NULL WHERE sales_order_id = $1`, [so.id]);
+    // Trạng thái tính lại, hai nhánh — không nhân bản quy tắc nào, không đặt cứng:
+    //  (a) ĐÃ GIAO ≥ 1 → đúng công thức theo giao hàng của phiếu giao (afterReturn = true để không
+    //      thoát sớm, nếu không đơn sẽ kẹt ở "Hoàn thành").
+    //  (b) CHƯA GIAO GÌ → theo LSX (quy tắc của recomputeOrder, tách sẵn ở core/lib/orderStatus.js).
+    //      KHÔNG gọi hàm theo giao hàng ở nhánh này: nó sẽ ra "Chuyển hàng 1 phần" cho đơn chưa giao
+    //      một kg nào — trạng thái sai sự thật, đọc báo cáo sẽ hiểu sai.
+    //      Đơn không có LSX nào (hàm trả null) thì đúng trạng thái là "Mới".
+    const delivered = (await client.query(`
+      SELECT COALESCE(SUM(COALESCE(di.actual_quantity, di.quantity) - di.returned_qty), 0) AS q
+        FROM delivery_note_items di
+        JOIN delivery_notes dn ON dn.id = di.delivery_note_id
+        JOIN sales_order_items it ON it.id = di.sales_order_item_id
+       WHERE it.sales_order_id = $1 AND ${moneyNoteFilter('dn')}`, [so.id])).rows[0];
+    if (Number(delivered.q || 0) > 0) {
+      await updateOrderStatusAfterDelivery(client, so.id, true);
+    } else {
+      const st = (await statusFromProductionOrders(client, so.id)) || 'Mới';
+      await client.query(
+        `UPDATE sales_orders SET status = $1, updated_at = now() WHERE id = $2 AND is_deleted = FALSE AND status <> 'Đã hủy'`,
+        [st, so.id]);
+    }
+    await client.query(
+      `INSERT INTO sales_order_close_log (sales_order_id, action, close_reason, note, unshipped_snapshot, acted_by, acted_by_name)
+       VALUES ($1, 'reopen', $2, $3, $4::jsonb, $5, $6)`,
+      [so.id, so.close_reason, n.value,
+       JSON.stringify(snapshot.map((r) => ({ item_id: r.id, unit: r.unit, ordered: Number(r.quantity || 0), unshipped: r.unshipped_qty == null ? null : Number(r.unshipped_qty) }))),
+       who?.id || null, who?.name || null]);
+    const after = (await client.query(`SELECT id, order_code, status FROM sales_orders WHERE id = $1`, [so.id])).rows[0];
+    await client.query('COMMIT');
+    res.json({ message: `Đã hủy hoàn thành đơn ${after.order_code}.`, ...after, close_reason: null, closed_at: null });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error(err); res.status(500).json({ message: 'Lỗi khi hủy hoàn thành đơn hàng' });
+  } finally { client.release(); }
+};
+
+// Thông tin cho nút "Đóng" / "Hủy hoàn thành" ở màn chi tiết đơn (đội E) — gắn vào getById.
+async function closeInfo(req, salesOrderId) {
+  const w = await closeWindowOpen(db); // bản không ném, chỉ hỏi
+  return {
+    can_close_period: hasAppPerm(req, 'production', 'close_period'),
+    close_window_open: !!w.open,
+    close_window_day: w.open_day, // đã kẹp về ngày cuối tháng
+
+    blocking_production_orders: await blockingProductionOrders(db, salesOrderId),
+  };
+}
+module.exports.closeInfo = closeInfo;

@@ -3,7 +3,7 @@ import { useAppSettings } from "../../appSettings.js";
 import {
   Activity, Download, RefreshCcw, TrendingUp, Package, CheckCircle2, AlertTriangle,
   X, User, Users, CalendarDays, Factory, ShoppingCart, Tag, ClipboardList, Layers,
-  ChevronRight, AlertCircle,
+  ChevronRight, AlertCircle, PackageX,
 } from "lucide-react";
 import { ListHeader, Section, DataTable, SearchSelect, useRemembered, DialogBehavior, DateInput } from "../../components.jsx";
 import { production, scrap as scrapApi, reports as reportsApi } from "../../mesApi.js";
@@ -50,6 +50,7 @@ function KpiCard({ label, value, sub, icon: Icon, color = "blue", onClick, activ
     green: { bg: "bg-emerald-50", icon: "text-emerald-500", val: "text-emerald-700", bar: "bg-emerald-500", ring: "ring-emerald-500 border-emerald-300" },
     amber: { bg: "bg-amber-50",   icon: "text-amber-500",   val: "text-amber-700",   bar: "bg-amber-500",   ring: "ring-amber-500 border-amber-300"     },
     rose:  { bg: "bg-rose-50",    icon: "text-rose-500",    val: "text-rose-700",    bar: "bg-rose-500",    ring: "ring-rose-500 border-rose-300"       },
+    slate: { bg: "bg-slate-100",  icon: "text-slate-500",   val: "text-slate-700",   bar: "bg-slate-400",   ring: "ring-slate-400 border-slate-300"     },
   };
   const c = colors[color] || colors.blue;
   return (
@@ -470,6 +471,12 @@ function OutputReportBody({ lookups }) {
   const doneCount      = K.done || 0;
   const runningCount   = K.running || 0;
   const achieveRate    = totalPlanned > 0 ? Math.round((madeInRange / totalPlanned) * 100) : 0;
+  // R8 (chốt 2026-12-01): SL đặt − Giảm do khách = KH hiệu lực.
+  // Không có lệnh nào bị khách cắt thì SL đặt = KH hiệu lực → màn giữ nguyên như cũ, không thêm thẻ/cột.
+  const totalGross     = K.plan_gross ?? totalPlanned;
+  const totalCut       = K.cut || 0;
+  const hasCut         = totalCut > 0;
+  const cutRate        = totalGross > 0 ? Math.round(totalCut / totalGross * 1000) / 10 : 0;
   // Phế lấy từ Quản lý phế (gộp theo ngày trong khoảng lọc), KHÔNG lấy theo lệnh sản xuất.
   const totalScrap    = Number(scrapSum.total_scrap) || 0;
   const scrapFinished = Number(scrapSum.total_finished) || 0;
@@ -483,6 +490,7 @@ function OutputReportBody({ lookups }) {
     all:     { label: "Tất cả lệnh",                     test: () => true },
     actual:  { label: "Lệnh có sản lượng làm ra trong kỳ", test: r => r.period.actual > 0 },
     remain:  { label: "Lệnh còn phải sản xuất",           test: r => r.period.remaining > 0 },
+    cut:     { label: "Lệnh khách không lấy nữa",         test: r => r.period.cut > 0 },
     running: { label: "Lệnh đang sản xuất",               test: r => r.status === "Đang sản xuất" },
     done:    { label: "Lệnh hoàn thành",                  test: r => r.status === "Hoàn thành" },
     overdue: { label: "Lệnh quá hạn",                     test: isOverdue },
@@ -543,8 +551,21 @@ function OutputReportBody({ lookups }) {
         ? <span className="text-rose-600 font-semibold" title="Đã quá hạn chót">{fmtDate(r.due_date)}</span>
         : <span className="text-slate-500">{fmtDate(r.due_date) || "—"}</span>,
     },
+    // R8: thứ tự SL đặt → Giảm do khách → KH hiệu lực → Thực tế. Không có lệnh bị cắt thì chỉ 1 cột "KH trong kỳ" như cũ.
+    ...(hasCut ? [{
+      key: "plan_gross", label: "SL đặt trong kỳ", align: "right",
+      render: (r) => <span className="text-slate-700 font-medium" title={`SL lệnh: ${fmt(r.order_quantity)} ${r.unit || ""}`}>{fmt(r.period.plan_gross)} <span className="text-xs text-slate-400">{r.unit}</span></span>,
+    }, {
+      key: "cut", label: "Giảm do khách", align: "right",
+      render: (r) => r.period.cut > 0
+        ? <span className="text-rose-600 font-medium"
+                title={`Khách không lấy nữa — đóng lệnh ngày ${fmtDate(r.period.closed_date) || "—"}${r.period.close_note ? ` · ${r.period.close_note}` : ""}`}>
+            −{fmt(r.period.cut)} <span className="text-xs text-slate-400">{r.unit}</span>
+          </span>
+        : <span className="text-slate-300">—</span>,
+    }] : []),
     {
-      key: "quantity", label: "KH trong kỳ", align: "right",
+      key: "quantity", label: hasCut ? "KH hiệu lực" : "KH trong kỳ", align: "right",
       render: (r) => <span className="text-slate-700 font-medium" title={`SL lệnh: ${fmt(r.order_quantity)} ${r.unit || ""}`}>{fmt(r.quantity)} <span className="text-xs text-slate-400">{r.unit}</span></span>,
     },
     {
@@ -614,6 +635,13 @@ function OutputReportBody({ lookups }) {
         "Quá hạn":      isOverdue(r) ? "Có" : "",
         "Nguồn":        r.period.closed_before ? "Đóng trước kỳ" : r.period.origin === "carry" ? `Chuyển sang (tạo ${fmtDate(r.period.created)})` : "Mới",
         "SL lệnh":      Number(r.order_quantity) || 0,
+        // R8: SL đặt trong kỳ − Giảm do khách = KH hiệu lực
+        "SL đặt trong kỳ": Number(r.period.plan_gross) || 0,
+        "Giảm do khách":   Number(r.period.cut) || 0,
+        "Lý do đóng lệnh": r.period.close_reason === "khach_khong_lay" ? "Khách không lấy"
+                         : r.period.close_reason === "du_dung_sai" ? "Dư dung sai"
+                         : r.period.close_reason === "khac" ? "Khác" : "",
+        "Ngày đóng lệnh":  fmtDate(r.period.closed_date) || "",
         "SL kế hoạch":  planned,
         "SL thực tế":   actual,
         "SL còn lại":   remain > 0 ? remain : 0,
@@ -748,7 +776,16 @@ function OutputReportBody({ lookups }) {
       {/* KPI Cards */}
       {/* 7 thẻ / 1 hàng chỉ từ 2xl (1536px): ở 1280px mỗi thẻ ~122px → 6/7 nhãn bị cắt. Dưới 2xl: 4 thẻ / hàng */}
       <div className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-4">
-        <KpiCard label="SL kế hoạch" value={fmt(totalPlanned)} sub={`Chuyển kỳ trước ${fmt(K.carry_plan || 0)} · Mới ${fmt(K.new_plan || 0)}`}        icon={Package}      color="blue"  {...cardProps("all")} />
+        {/* R8: thứ tự SL đặt → Giảm do khách → KH hiệu lực → Thực tế. Không có lệnh bị cắt thì chỉ 1 thẻ "SL kế hoạch" như cũ. */}
+        {hasCut ? (
+          <>
+            <KpiCard label="SL đặt trong kỳ" value={fmt(totalGross)} sub={`Trước khi trừ phần khách cắt · chuyển kỳ trước ${fmt(K.carry_plan || 0)}`} icon={Package} color="slate" {...cardProps("all")} />
+            <KpiCard label="Giảm do khách" value={fmt(totalCut)}   sub={`Khách không lấy nữa · ${cutRate}% SL đặt`}              icon={PackageX}  color="rose"  {...cardProps("cut")} />
+            <KpiCard label="KH hiệu lực"   value={fmt(totalPlanned)} sub="SL đặt trừ phần khách cắt"                             icon={ClipboardList} color="blue" {...cardProps("all")} />
+          </>
+        ) : (
+          <KpiCard label="SL kế hoạch" value={fmt(totalPlanned)} sub={`Chuyển kỳ trước ${fmt(K.carry_plan || 0)} · Mới ${fmt(K.new_plan || 0)}`}        icon={Package}      color="blue"  {...cardProps("all")} />
+        )}
         <KpiCard label="SL thực tế"  value={fmt(madeInRange)}  sub={`Làm ra trong kỳ · tiến độ ${achieveRate}%`}       icon={TrendingUp}   color="green" {...cardProps("actual")} />
         <KpiCard label="Còn lại"     value={fmt(totalRemaining)}
           sub={totalOver > 0 ? `Vượt mức +${fmt(totalOver)}` : "Còn phải sản xuất"}

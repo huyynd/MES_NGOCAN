@@ -2889,3 +2889,170 @@ BEGIN
   END IF;
 END $$;
 -- ---------------------------------------------------------------------
+-- ---------------------------------------------------------------------
+-- 41) CHỐT & ĐÓNG LSX / ĐƠN HÀNG GIAO THIẾU CUỐI THÁNG (2026-12-01) — nền tảng (Đội A).
+--   Đơn 100 nhưng thực giao 89–98 là xong (gần đủ, hoặc khách không lấy thêm). Cuối tháng Admin
+--   rà danh sách lệnh chưa hoàn thành, duyệt rồi "Đóng" từng lệnh / từng đơn có kiểm soát.
+--   Mục này CHỈ dựng chỗ lưu; logic đóng ở đội B (LSX) / C (đơn hàng) / D (báo cáo) / E (UI).
+--   Quy ước mã dùng xuyên suốt (backend lưu mã không dấu, nhãn tiếng Việt ở frontend):
+--     close_reason : 'du_dung_sai' | 'khach_khong_lay' | 'khac'
+--     decision     : 'dong' | 'lam_tiep' | 'cho'          ("chưa xử lý" = KHÔNG CÓ DÒNG)
+
+-- 41.1) LỊCH SỬ CẤU HÌNH: mỗi lần một tham số ở màn Cài đặt ĐỔI THẬT thì ghi 1 dòng, trong cùng
+--   transaction với lần lưu (settingsController.save). Gửi lại cùng giá trị thì không ghi
+--   (màn Cài đặt gửi cả lô ~18 key mỗi lần Lưu → ghi hết sẽ thành log rác).
+--   old_value NULL + was_default = TRUE: trước đó chưa lưu, đang dùng mặc định của DEFS.
+--   Gỡ (chạy tay): DROP TABLE public.app_settings_log;
+CREATE TABLE IF NOT EXISTS public.app_settings_log (
+  id              bigserial PRIMARY KEY,
+  key             varchar(100) NOT NULL,
+  old_value       jsonb,
+  new_value       jsonb NOT NULL,
+  was_default     boolean NOT NULL DEFAULT FALSE,
+  changed_by      uuid,
+  changed_by_name varchar(150),
+  changed_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_app_settings_log_at ON public.app_settings_log (changed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_settings_log_key ON public.app_settings_log (key, changed_at DESC);
+
+-- 41.2) CỜ ĐÓNG THỦ CÔNG cho LỆNH SX và ĐƠN HÀNG. close_reason IS NULL = chưa đóng thủ công
+--   (lệnh / đơn tự Hoàn thành theo logic cũ KHÔNG ghi các cột này).
+--   Trigger po_status_dates (mục 37) xóa completed_at khi trạng thái rời 'Hoàn thành' nhưng KHÔNG
+--   chạm closed_* — việc xóa cờ đóng do API "Hủy hoàn thành" làm (đội B / C).
+--   sales_orders.status đã có 'Hoàn thành' trong CHECK sẵn → không phải sửa CHECK.
+--   KHÔNG thêm CHECK "closed_at IS NULL ⇔ close_reason IS NULL": dữ liệu cũ sửa tay nhiều, đội B/C tự bảo đảm.
+--   Gỡ (chạy tay):
+--     ALTER TABLE public.production_orders DROP CONSTRAINT IF EXISTS chk_po_close_reason;
+--     ALTER TABLE public.production_orders DROP COLUMN IF EXISTS close_reason, DROP COLUMN IF EXISTS close_note,
+--       DROP COLUMN IF EXISTS closed_by, DROP COLUMN IF EXISTS closed_by_name, DROP COLUMN IF EXISTS closed_at;
+--     ALTER TABLE public.sales_orders DROP CONSTRAINT IF EXISTS chk_so_close_reason;
+--     ALTER TABLE public.sales_orders DROP COLUMN IF EXISTS close_reason, DROP COLUMN IF EXISTS close_note,
+--       DROP COLUMN IF EXISTS closed_by, DROP COLUMN IF EXISTS closed_by_name, DROP COLUMN IF EXISTS closed_at,
+--       DROP COLUMN IF EXISTS unshipped_amount;
+--     ALTER TABLE public.sales_order_items DROP COLUMN IF EXISTS unshipped_qty;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS close_reason   varchar(20);
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS close_note     text;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS closed_by      uuid;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS closed_by_name varchar(150);
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS closed_at      timestamptz;
+ALTER TABLE public.sales_orders      ADD COLUMN IF NOT EXISTS close_reason   varchar(20);
+ALTER TABLE public.sales_orders      ADD COLUMN IF NOT EXISTS close_note     text;
+ALTER TABLE public.sales_orders      ADD COLUMN IF NOT EXISTS closed_by      uuid;
+ALTER TABLE public.sales_orders      ADD COLUMN IF NOT EXISTS closed_by_name varchar(150);
+ALTER TABLE public.sales_orders      ADD COLUMN IF NOT EXISTS closed_at      timestamptz;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_po_close_reason') THEN
+    ALTER TABLE public.production_orders ADD CONSTRAINT chk_po_close_reason
+      CHECK (close_reason IS NULL OR close_reason IN ('du_dung_sai', 'khach_khong_lay', 'khac'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_so_close_reason') THEN
+    ALTER TABLE public.sales_orders ADD CONSTRAINT chk_so_close_reason
+      CHECK (close_reason IS NULL OR close_reason IN ('du_dung_sai', 'khach_khong_lay', 'khac'));
+  END IF;
+END $$;
+--   Phần CHƯA GIAO lúc đóng đơn (R6 "giữ nguyên SL đặt; phần chưa giao lưu lại để báo cáo"):
+--   SỐ LƯỢNG lưu THEO TỪNG DÒNG — các dòng của một đơn có đơn vị khác nhau (KG / CÁI / CUỘN),
+--   cộng lại thành một số tổng là vô nghĩa (quy ước dự án: đơn vị luôn tách). Đơn vị lấy ở
+--   sales_order_items.unit. NULL = dòng của đơn chưa đóng.
+ALTER TABLE public.sales_order_items ADD COLUMN IF NOT EXISTS unshipped_qty numeric(14,2);
+--   TIỀN thì cộng được → 1 cột tổng giá trị phần chưa giao trên đơn, tiện cho đội C/D.
+--   Trước VAT, cùng cách tính của money.js. NULL = đơn chưa đóng.
+ALTER TABLE public.sales_orders ADD COLUMN IF NOT EXISTS unshipped_amount numeric(16,2);
+--   Index phần cho R8 / báo cáo lọc theo kỳ đóng (chỉ lệnh / đơn đã đóng, bảng nhỏ).
+CREATE INDEX IF NOT EXISTS idx_po_closed_at ON public.production_orders (closed_at, close_reason)
+  WHERE closed_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_so_closed_at ON public.sales_orders (closed_at, close_reason)
+  WHERE closed_at IS NOT NULL;
+
+-- 41.3) ĐỢT CHỐT CUỐI THÁNG: mỗi tháng 1 đợt; trong đợt, mỗi lệnh có nhiều nhất 1 dòng kết quả duyệt.
+--   "Chưa xử lý" = KHÔNG CÓ DÒNG (R5: "Hủy hoàn thành" xoá kết quả duyệt của tháng hiện tại).
+--   → N của bộ lọc "Chốt cuối tháng (N)" = số lệnh trong phạm vi không có dòng ở đợt tháng này (LEFT JOIN).
+--   Đợt các tháng cũ giữ nguyên làm lịch sử; lệnh duyệt "Làm tiếp"/"Chờ" tháng trước tính lại vào N tháng sau.
+--   period_month luôn là ngày 01 của tháng, tính theo giờ VN trên server.
+--   Gỡ (chạy tay): DROP TABLE public.production_closing_reviews; DROP TABLE public.production_closing_periods;
+CREATE TABLE IF NOT EXISTS public.production_closing_periods (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  period_month    date NOT NULL UNIQUE CONSTRAINT chk_pcp_month_first_day
+                    CHECK (date_trunc('month', period_month)::date = period_month),
+  created_by      uuid,
+  created_by_name varchar(150),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public.production_closing_reviews (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  period_id           uuid NOT NULL REFERENCES public.production_closing_periods(id) ON DELETE CASCADE,
+  production_order_id uuid NOT NULL REFERENCES public.production_orders(id) ON DELETE CASCADE,
+  decision            varchar(20) NOT NULL CHECK (decision IN ('dong', 'lam_tiep', 'cho')),
+  reason              text,
+  snapshot            jsonb NOT NULL DEFAULT '{}'::jsonb,  -- SL kế hoạch / đã SX / đã giao / NVL còn lúc chốt
+  decided_by          uuid,
+  decided_by_name     varchar(150),
+  decided_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_pcr_period_order UNIQUE (period_id, production_order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pcr_order ON public.production_closing_reviews (production_order_id);
+
+-- 41.4) HAO HỤT NVL KHI ĐÓNG LỆNH (R5): còn NVL thì hệ thống sinh sẵn phiếu trả với số gợi ý theo
+--   tỉ lệ; người dùng sửa theo số cân thực tế rồi xác nhận (tồn chỉ cộng sau khi xác nhận, vẫn đi qua
+--   applyStock như phiếu trả thường). Phần chênh (đề xuất − thực trả) ghi hao hụt CÓ LÝ DO.
+--   Chênh trong ngưỡng app_settings.nvl_close_loss_percent → chỉ cần quyền production.close_period;
+--   vượt ngưỡng → bắt buộc production.approve_material_loss, lưu kèm người duyệt + thời điểm.
+--   Gỡ (chạy tay): DROP TABLE public.production_material_losses;
+--     ALTER TABLE public.material_returns DROP COLUMN IF EXISTS closing_production_order_id;
+--     ALTER TABLE public.material_return_items DROP COLUMN IF EXISTS suggested_qty;
+--   Phiếu trả do luồng "Đóng lệnh" sinh (NULL = phiếu trả thường / dữ liệu cũ).
+ALTER TABLE public.material_returns ADD COLUMN IF NOT EXISTS closing_production_order_id uuid
+  REFERENCES public.production_orders(id);
+--   Số gợi ý theo tỉ lệ lúc sinh phiếu, giữ lại để đối soát với số thực trả (NULL với phiếu thường).
+ALTER TABLE public.material_return_items ADD COLUMN IF NOT EXISTS suggested_qty numeric(14,2);
+CREATE TABLE IF NOT EXISTS public.production_material_losses (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  production_order_id uuid NOT NULL REFERENCES public.production_orders(id) ON DELETE CASCADE,
+  return_id           uuid REFERENCES public.material_returns(id) ON DELETE SET NULL,
+  product_id          uuid NOT NULL REFERENCES public.products(id),
+  unit                varchar(30),
+  suggested_qty       numeric(14,2) NOT NULL CHECK (suggested_qty >= 0),  -- số đề xuất theo tỉ lệ
+  returned_qty        numeric(14,2) NOT NULL CHECK (returned_qty  >= 0),  -- số thực trả (người dùng cân)
+  loss_qty            numeric(14,2) NOT NULL,        -- đề xuất − thực trả (âm = trả nhiều hơn đề xuất)
+  loss_percent        numeric(8,4),                  -- loss_qty / suggested_qty × 100; NULL khi đề xuất = 0
+  reason              text NOT NULL,                 -- lý do hao hụt, bắt buộc
+  threshold_percent   numeric(8,4),                  -- ngưỡng cấu hình lúc ghi (vết lịch sử)
+  requires_approval   boolean NOT NULL DEFAULT FALSE,
+  approved_by         uuid,
+  approved_by_name    varchar(150),
+  approved_at         timestamptz,
+  created_by          uuid,
+  created_by_name     varchar(150),
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT chk_pml_approved CHECK (NOT requires_approval OR approved_by IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_pml_order  ON public.production_material_losses (production_order_id);
+CREATE INDEX IF NOT EXISTS idx_pml_return ON public.production_material_losses (return_id);
+--   Đơn vị viết hoa như mọi bảng khác (mục 33). Hàm đã NULLIF nên unit NULL vẫn an toàn.
+DROP TRIGGER IF EXISTS unit_upper ON public.production_material_losses;
+CREATE TRIGGER unit_upper BEFORE INSERT OR UPDATE OF unit ON public.production_material_losses
+  FOR EACH ROW EXECUTE FUNCTION public.trg_unit_upper();
+-- ---------------------------------------------------------------------
+-- 42) LỊCH SỬ ĐÓNG / "HỦY HOÀN THÀNH" ĐƠN HÀNG (R6, tiêu chí 9 — Đội C)
+--   Đóng đơn giao thiếu xoá cờ đóng khi "Hủy hoàn thành", nên phải có vết riêng để tra cứu.
+--   KHÔNG ghi vào sales_orders.note (trường người dùng nhập + in ra phiếu, họ sửa/xoá được).
+--   unshipped_snapshot: số chốt TỪNG DÒNG lúc đóng (đơn vị theo sales_order_items.unit) — tra được
+--     kể cả sau khi đơn đã mở lại và unshipped_qty đã về NULL.
+--   Luồng đóng đơn KHÔNG phát sinh giao dịch kho nào (tiêu chí 14) → bảng này chỉ là log.
+--   Gỡ (chạy tay): DROP TABLE public.sales_order_close_log;
+CREATE TABLE IF NOT EXISTS public.sales_order_close_log (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sales_order_id     uuid NOT NULL REFERENCES public.sales_orders(id) ON DELETE CASCADE,
+  action             varchar(10) NOT NULL CHECK (action IN ('close', 'reopen')),
+  close_reason       varchar(20),                   -- lý do lúc đóng; với 'reopen' = lý do của lần đóng bị huỷ
+  note               text,
+  unshipped_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb,
+  acted_by           uuid,
+  acted_by_name      varchar(150),
+  acted_at           timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_socl_order ON public.sales_order_close_log (sales_order_id, acted_at DESC);
+-- ---------------------------------------------------------------------

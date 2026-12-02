@@ -242,9 +242,26 @@ async function updateOrderStatusAfterDelivery(client, salesOrderId, afterReturn 
   if (!anyDelivered && !afterReturn) return; // chưa giao gì thì không đổi trạng thái (trả hết hàng thì vẫn phải rời "Hoàn thành")
   const allDone = rows.every((r) => Number(r.delivered) >= Number(r.ordered) - 1e-6);
   const newStatus = allDone ? 'Hoàn thành' : 'Chuyển hàng 1 phần';
+  // R6: đơn ĐÃ ĐÓNG thủ công (close_reason IS NOT NULL) thì KHÔNG đè trạng thái — "Hủy hoàn thành"
+  // đơn (POST /sales-orders/:id/reopen) xoá cờ đóng trước rồi mới gọi lại hàm này để tính lại.
   await client.query(
-    `UPDATE sales_orders SET status = $1, updated_at = now() WHERE id = $2 AND is_deleted = FALSE AND status <> 'Đã hủy'`,
+    `UPDATE sales_orders SET status = $1, updated_at = now()
+      WHERE id = $2 AND is_deleted = FALSE AND status <> 'Đã hủy' AND close_reason IS NULL`,
     [newStatus, salesOrderId]);
+}
+
+// R6: đơn đã đóng thì không giao thêm được — chặn ở API, không chỉ ẩn ở UI (deliverableOrders).
+// Trả thông báo lỗi (chuỗi) hoặc null. Dùng cho cả create lẫn update phiếu giao.
+async function closedOrderMessage(client, items) {
+  const ids = [...new Set((Array.isArray(items) ? items : []).map((x) => x && x.sales_order_item_id).filter(Boolean))];
+  if (!ids.length) return null;
+  const { rows } = await client.query(
+    `SELECT DISTINCT so.order_code FROM sales_order_items it
+       JOIN sales_orders so ON so.id = it.sales_order_id
+      WHERE it.id = ANY($1::uuid[]) AND so.close_reason IS NOT NULL
+      ORDER BY so.order_code`, [ids]);
+  if (!rows.length) return null;
+  return `Đơn ${rows.map((r) => r.order_code).join(', ')} đã đóng — "Hủy hoàn thành" đơn trước khi giao thêm.`;
 }
 
 // B7: đơn giá dòng phiếu giao khác đơn giá trên đơn hàng → CẢNH BÁO (vẫn cho lưu). Trả mảng chuỗi.
@@ -331,6 +348,8 @@ exports.create = async (req, res) => {
     // Khách nợ vượt hạn mức (app_settings.debt_limit_amount) → không cho tạo phiếu giao mới (kiểm TRONG transaction)
     const blocked = await debtBlockMessage(client, b.customer_id);
     if (blocked) { await client.query('ROLLBACK'); return res.status(400).json({ message: blocked, code: 'DEBT_LIMIT' }); }
+    const closedMsg = await closedOrderMessage(client, b.items);
+    if (closedMsg) { await client.query('ROLLBACK'); return res.status(400).json({ message: closedMsg, code: 'ORDER_CLOSED' }); }
     // Đơn ở đầu phiếu = đơn duy nhất của các dòng (phiếu nhiều đơn → NULL); phiếu bán tồn kho → NULL
     const headOrder = await orderIdOfItems(client, b.items);
     const { rows } = await client.query(
@@ -395,6 +414,10 @@ exports.update = async (req, res) => {
     if (b.customer_id && b.customer_id !== cur.customer_id) {
       const blocked = await debtBlockMessage(client, b.customer_id);
       if (blocked) { await client.query('ROLLBACK'); return res.status(400).json({ message: blocked, code: 'DEBT_LIMIT' }); }
+    }
+    if (b.items !== undefined) {
+      const closedMsg = await closedOrderMessage(client, b.items);
+      if (closedMsg) { await client.query('ROLLBACK'); return res.status(400).json({ message: closedMsg, code: 'ORDER_CLOSED' }); }
     }
     // Đơn ở đầu phiếu tính lại từ dòng khi dòng thay đổi (không lấy từ client)
     const ordersBefore = await orderIdsOfNote(client, req.params.id);
@@ -835,3 +858,7 @@ exports.createReturn = async (req, res) => {
     res.status(500).json({ message: clientMessage(err, 'Lỗi khi lập phiếu trả hàng') });
   } finally { client.release(); }
 };
+
+// R6 (Đội C): đóng / "Hủy hoàn thành" đơn hàng ở salesOrderController dùng lại ĐÚNG công thức
+// tính trạng thái theo giao hàng này — không nhân bản quy tắc.
+module.exports.updateOrderStatusAfterDelivery = updateOrderStatusAfterDelivery;

@@ -33,8 +33,14 @@ function netByProduct(sources) {
   return m;
 }
 
-// picks: [{ source, quantity }]. Trả về vị trí cũ; vị trí đó không còn nhận hàng → vị trí đầu tiên cùng loại kho đang cho nhập.
-async function postReturn(client, { prefix = 'TNVL', orderId = null, reason, note = null, picks: rawPicks }) {
+/**
+ * picks: [{ source, quantity, suggested_qty? }]. Trả về vị trí cũ; vị trí đó không còn nhận hàng →
+ * vị trí đầu tiên cùng loại kho đang cho nhập.
+ * closingOrderId (R5, 2026-12-01): phiếu do luồng "Đóng lệnh cuối tháng" sinh → ghi material_returns.closing_production_order_id;
+ *   mỗi pick có suggested_qty thì ghi material_return_items.suggested_qty (số gợi ý theo tỉ lệ lúc sinh phiếu).
+ *   Không truyền → phiếu trả thường, hành vi y như trước.
+ */
+async function postReturn(client, { prefix = 'TNVL', orderId = null, reason, note = null, picks: rawPicks, closingOrderId = null }) {
   // R6: cùng thứ tự khóa với xuất (issueSlipFIFO): khóa theo sản phẩm (lockProducts, sắp theo id) rồi mới chạm inventory_stock;
   // ghi theo thứ tự product_id → tránh deadlock giữa trả NVL và xuất ngay.
   const cmp = (x, y) => (String(x) < String(y) ? -1 : String(x) > String(y) ? 1 : 0); // cùng cách sắp với lockProducts
@@ -43,9 +49,9 @@ async function postReturn(client, { prefix = 'TNVL', orderId = null, reason, not
   const code = await nextCode(client, { table: 'inventory_transactions', col: 'ref_code', prefix, width: 5 });
   const who = currentUser();
   const ret = (await client.query(
-    `INSERT INTO material_returns (return_code, production_order_id, reason, note, created_by, created_by_name)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [code, orderId, reason, note, who?.id || null, who?.name || null])).rows[0];
-  for (const { source: r, quantity } of picks) {
+    `INSERT INTO material_returns (return_code, production_order_id, reason, note, created_by, created_by_name, closing_production_order_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [code, orderId, reason, note, who?.id || null, who?.name || null, closingOrderId])).rows[0];
+  for (const { source: r, quantity, suggested_qty } of picks) {
     let loc = r.location_id;
     if (!r.loc_ok) {
       loc = (await client.query(
@@ -59,10 +65,10 @@ async function postReturn(client, { prefix = 'TNVL', orderId = null, reason, not
       trx_type: 'Nhập', ref_code: code, note: `${reason} (phiếu ${r.slip_code})${note ? ' | ' + note : ''}`,
     });
     await client.query(
-      `INSERT INTO material_return_items (return_id, source_trx_id, product_id, quantity, location_id) VALUES ($1,$2,$3,$4,$5)`,
-      [ret.id, r.trx_id, r.product_id, quantity, loc]);
+      `INSERT INTO material_return_items (return_id, source_trx_id, product_id, quantity, location_id, suggested_qty) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [ret.id, r.trx_id, r.product_id, quantity, loc, suggested_qty == null ? null : suggested_qty]);
   }
-  return code;
+  return code; // giữ nguyên kiểu trả về (chuỗi mã) — 3 nơi gọi sẵn có không phải sửa
 }
 
 // Lệnh còn phiếu Chờ xuất / Đã xuất không (cờ materials_issued)

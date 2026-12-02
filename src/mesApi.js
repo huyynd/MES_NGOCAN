@@ -134,6 +134,20 @@ export const production = {
   // Trả NVL thừa về kho (phiếu TNVL…)
   materialReturns: (id) => http(`/production-orders/${id}/material-returns`).then((r) => r.data),
   createMaterialReturn: (id, data) => http(`/production-orders/${id}/material-returns`, body("POST", data)),
+
+  // ── Chốt & đóng LSX cuối tháng (quyền production.close_period) ──
+  // Khoảng ngày mở chốt + N (lệnh chưa có kết quả duyệt tháng này). Không bị giới hạn ngày → gọi lúc nào cũng được.
+  closeWindow: () => http(`/production/closing/window`),
+  closingOrders: (params = {}) => {
+    const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null));
+    return http(`/production/closing/orders?${q.toString()}`);
+  },
+  closingPeriods: () => http(`/production/closing/periods`),
+  closingPeriod: (month) => http(`/production/closing/periods/${month}`),
+  // Xem trước khi đóng lệnh: dòng đang chạy (nếu bị chặn) + phiếu trả NVL gợi ý. CHỈ ĐỌC, không chạm kho.
+  closePreview: (id) => http(`/production-orders/${id}/close-preview`),
+  close: (id, data) => http(`/production-orders/${id}/close`, body("POST", data)),
+  reopen: (id) => http(`/production-orders/${id}/reopen`, body("POST", {})),
 };
 
 export const planning = {
@@ -206,6 +220,9 @@ export const reports = {
 
 export const salesOrders = {
   ...resource("sales-orders"),
+  // Đóng đơn giao thiếu / "Hủy hoàn thành" đơn (quyền production.close_period)
+  close: (id, data) => http(`/sales-orders/${id}/close`, body("POST", data)),
+  reopen: (id, data = {}) => http(`/sales-orders/${id}/reopen`, body("POST", data)),
   previewExcel: (rows) => http(`/import/orders/preview`, body("POST", { rows })),
   confirmExcel: (rows) => http(`/import/orders/confirm`, body("POST", { rows })),
 };
@@ -233,4 +250,9 @@ export const recycling = {
 export const appSettingsApi = {
   list: () => http(`/app-settings`).then((r) => r.data),
   save: (values) => http(`/app-settings`, body("PUT", { values })),
+  // Lịch sử thay đổi tham số: ai, lúc nào, cũ → mới
+  log: (params = {}) => {
+    const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null));
+    return http(`/app-settings/log?${q.toString()}`);
+  },
 };

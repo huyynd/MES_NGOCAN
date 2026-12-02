@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useAppSettings } from "../../appSettings.js";
 import { Link } from "react-router-dom";
-import { RotateCcw, Plus, Trash2, Pencil, ArrowLeft, Save, FileText, Printer, Copy, Upload, CheckCircle, XCircle, AlertCircle, CalendarClock } from "lucide-react";
+import { RotateCcw, Plus, Trash2, Pencil, ArrowLeft, Save, FileText, Printer, Copy, Upload, CheckCircle, XCircle, AlertCircle, CalendarClock, Lock } from "lucide-react";
 import { resource, salesOrders as salesOrdersApi, planning } from "../../mesApi.js";
 import { DEFAULT_STAGES, stageFactory } from "../../productionDefaults.js";
 import { usePerm } from "../../perm.jsx";
@@ -10,6 +10,7 @@ import { PageHeader, ListHeader, Section, usePager, DataTable, UnitSelect, DateI
 import { SPEC_NAMES, specShort } from "../../specs.js";
 import { SpecFields } from "../../SpecFields.jsx";
 import * as XLSX from "xlsx";
+import { CloseDialog, ClosedBadge, runReopen } from "../production/closing.jsx";
 
 const ordersApi = resource("sales-orders");
 const STATUSES = [
@@ -316,8 +317,15 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
   const loadData = useCallback(() => {
     if (!editId) return;
     ordersApi.get(editId).then((d) => {
+      setCloseInfo({
+        can_close_period: d.can_close_period, close_window_open: d.close_window_open, close_window_day: d.close_window_day,
+        blocking_production_orders: d.blocking_production_orders || [],
+        close_reason: d.close_reason ?? null, close_note: d.close_note ?? null,
+        closed_by_name: d.closed_by_name ?? null, closed_at: d.closed_at ?? null,
+        unshipped_amount: d.unshipped_amount ?? null,
+      });
       setRecCode(d.order_code || ""); setF({ customer_id: d.customer_id, order_date: d.order_date?.slice(0, 10) || today, due_date: d.due_date?.slice(0, 10) || "", status: d.status, note: d.note || "", priority: d.priority || "Trung bình", mix_ratio: d.mix_ratio || [], has_vat: d.has_vat !== false });
-      setItems((d.items || []).map((it, i) => ({ _k: i + 1, id: it.id, product_id: it.product_id, quantity: it.quantity, unit: it.unit || "", specs: it.specs || {}, core_weight: it.core_weight ?? "", total_weight: it.total_weight ?? "", note: it.note || "", planned_start_date: it.planned_start_date?.slice(0, 10) || "", planned_end_date: it.planned_end_date?.slice(0, 10) || "", actual_start_date: it.actual_start_date || null, actual_end_date: it.actual_end_date || null, materials: it.materials || [], production_orders: it.production_orders || [], material_type: it.material_type || null, mix_ratio: it.mix_ratio || [], unit_price: it.unit_price ?? "" })));
+      setItems((d.items || []).map((it, i) => ({ _k: i + 1, id: it.id, product_id: it.product_id, quantity: it.quantity, unit: it.unit || "", unshipped_qty: it.unshipped_qty ?? null, specs: it.specs || {}, core_weight: it.core_weight ?? "", total_weight: it.total_weight ?? "", note: it.note || "", planned_start_date: it.planned_start_date?.slice(0, 10) || "", planned_end_date: it.planned_end_date?.slice(0, 10) || "", actual_start_date: it.actual_start_date || null, actual_end_date: it.actual_end_date || null, materials: it.materials || [], production_orders: it.production_orders || [], material_type: it.material_type || null, mix_ratio: it.mix_ratio || [], unit_price: it.unit_price ?? "" })));
       setSeq((d.items?.length || 0) + 1);
     }).catch((e) => toast.error("Lỗi tải đơn: " + e.message));
   }, [editId]); // eslint-disable-line
@@ -370,6 +378,18 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
     } catch (e) { toast.error("Lỗi lưu đơn hàng: " + e.message); }
   };
 
+  // ── Đóng đơn giao thiếu (R6) + "Hủy hoàn thành" đơn: dữ liệu từ GET /sales-orders/:id ──
+  const [closeInfo, setCloseInfo] = useState(null); // { can_close_period, close_window_open, close_window_day, blocking_production_orders, close_reason… }
+  const [closeDlg, setCloseDlg] = useState(false);
+  const blocking = closeInfo?.blocking_production_orders || [];
+  const closedManually = closeInfo?.close_reason != null; // null = đơn tự "Hoàn thành" theo giao hàng
+  const canShowClose = !!editId && !!closeInfo?.can_close_period && !!closeInfo?.close_window_open
+    && !closedManually && !["Hoàn thành", "Đã hủy"].includes(f.status);
+  const doReopenOrder = async () => {
+    const r = await runReopen({ kind: "sales", id: editId, code: recCode, closedAt: closeInfo?.closed_at });
+    if (r) loadData();
+  };
+
   const del = async () => {
     if (!confirm(`Xóa đơn hàng ${recCode}?`)) return;
     try { await ordersApi.remove(editId); toast.success("Đã xóa thành công"); onSaved(); } catch (e) { toast.error("Lỗi xóa: " + e.message); }
@@ -384,6 +404,22 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
           {["Mới", "Đang sản xuất"].includes(f.status) && can("planning", "edit") && (
             <button onClick={() => setAllocating(true)} className="btn-primary"><CalendarClock size={16} /> Phân công nhanh</button>
           )}
+          {closedManually && <ClosedBadge reason={closeInfo.close_reason} note={closeInfo.close_note} byName={closeInfo.closed_by_name} at={closeInfo.closed_at} />}
+          {closedManually && showMoney && closeInfo.unshipped_amount != null && (
+            <span className="text-xs text-slate-500" title="Tổng tiền phần chưa giao, trước VAT">Chưa giao: {fmt(closeInfo.unshipped_amount)} đ</span>
+          )}
+          {canShowClose && blocking.length > 0 && (
+            <span className="text-xs text-amber-700">Chưa đóng được: còn lệnh {blocking.join(", ")}</span>
+          )}
+          {canShowClose && (blocking.length ? (
+            <button type="button" disabled className="btn-ghost opacity-50 cursor-not-allowed"
+              title={`Còn lệnh sản xuất chưa hoàn thành: ${blocking.join(", ")}`}>
+              <Lock size={16} aria-hidden="true" /> Đóng
+            </button>
+          ) : (
+            <button type="button" onClick={() => setCloseDlg(true)} className="btn-ghost"><Lock size={16} aria-hidden="true" /> Đóng</button>
+          ))}
+          {closedManually && closeInfo?.can_close_period && <button type="button" onClick={doReopenOrder} className="btn-ghost"><RotateCcw size={16} aria-hidden="true" /> Hủy hoàn thành</button>}
           {can("orders", "edit") && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
           {can("orders", "delete") && ["Mới", "Đã hủy"].includes(f.status) && <button onClick={del} className="btn-ghost" style={{ color: "#e11d48" }}><Trash2 size={16} /> Xóa</button>}
         </>) : (<>
@@ -441,6 +477,10 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
                 </div>
                 {!fdis("items") && <button onClick={() => rmItem(it._k)} className="mt-6 text-slate-400 hover:text-rose-600 p-1 shrink-0"><Trash2 size={16} /></button>}
               </div>
+              {/* Đơn đã đóng khi còn thiếu: phần chưa giao của DÒNG (đơn vị luôn tách, không cộng gộp) */}
+              {closedManually && Number(it.unshipped_qty) > 0 && (
+                <div className="pl-8 text-xs text-amber-700">Chưa giao khi đóng đơn: {fmt(it.unshipped_qty)} {it.unit || ""}</div>
+              )}
               <div className="pl-8">
                 <div className="text-xs font-semibold text-slate-400 uppercase mb-1.5">Thông số kỹ thuật</div>
                 <SpecFields specs={it.specs} disabled={fdis("items")} onChange={(s) => upItem(it._k, "specs", s)} />
@@ -683,6 +723,8 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
           onDone={() => { setAllocating(false); loadData(); }}
         />
       )}
+      {closeDlg && <CloseDialog kind="sales" id={editId} code={recCode}
+        onClose={() => setCloseDlg(false)} onDone={() => { setCloseDlg(false); loadData(); }} />}
     </div>
   );
 }

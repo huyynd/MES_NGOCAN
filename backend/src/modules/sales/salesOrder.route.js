@@ -23,6 +23,12 @@ router.get('/sales-orders/:id', ...canReadOrders, salesOrders.getById);
 router.put('/sales-orders/:id', requirePerm('orders:edit'), salesOrders.update);
 router.delete('/sales-orders/:id', requirePerm('orders:delete'), salesOrders.remove);
 
+// R6 — đóng đơn giao thiếu / "Hủy hoàn thành". Quyền kiểm TRONG controller (production.close_period,
+// không phải quyền 'orders'), vì "Đóng" còn bị giới hạn khoảng ngày chốt cuối tháng còn "Hủy hoàn
+// thành" thì không — hai thao tác khác điều kiện nên không gộp vào một middleware.
+router.post('/sales-orders/:id/close', salesOrders.close);
+router.post('/sales-orders/:id/reopen', salesOrders.reopen);
+
 // Upload Excel
 router.post('/import/orders/preview', requirePerm('orders:create'), importCtrl.previewOrders);
 router.post('/import/orders/confirm', requirePerm('orders:create'), importCtrl.confirmOrders);

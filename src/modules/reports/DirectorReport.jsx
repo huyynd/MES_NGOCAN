@@ -806,6 +806,7 @@ const PROD_VIEWS = {
   plan: { label: "Sản lượng kế hoạch — lệnh tính bằng kg (mới + chuyển kỳ)", test: (r) => r.is_kg && r.plan > 0 },
   actual: { label: "SL thành phẩm (thực tế) — lệnh đã có sản lượng", test: (r) => r.is_kg && r.actual > 0 },
   remain: { label: "Sản lượng còn lại — lệnh còn phải sản xuất", test: (r) => r.is_kg && r.remaining > 0 },
+  cut: { label: "Giảm do khách — lệnh đóng vì khách không lấy", test: (r) => r.is_kg && r.cut > 0 },
   done: { label: "Lệnh hoàn thành", test: (r) => r.status === "Hoàn thành" },
   running: { label: "Lệnh đang sản xuất", test: (r) => r.status === "Đang sản xuất" },
   not_started: { label: "Lệnh chưa bắt đầu", test: (r) => r.status === "Chờ duyệt" || r.status === "Đã lên kế hoạch" },
@@ -905,6 +906,7 @@ function ProdView({ p, period }) {
   const isScrap = view === "scrap";
   const detailRows = isScrap ? (p.scrap_days || []) : (p.order_list || []).filter(PROD_VIEWS[view].test);
   const goOutput = (key) => () => pick(key);
+  const cutCust = p.cut_by_customer || []; // R8: phần sản lượng khách cắt, gộp theo khách
   // Mức nghiêm trọng tồn thấp: tồn / tối thiểu
   const lowColor = (m) => { const r = m.min_qty > 0 ? m.on_hand / m.min_qty : 0; return r < 0.25 ? C.overdue : r < 0.5 ? "#f97316" : "#f59e0b"; };
   return (
@@ -921,6 +923,13 @@ function ProdView({ p, period }) {
         <KpiCard icon={Clock} accent="amber" label="Sản lượng còn lại" hint="Còn phải sản xuất" delay={140} onClick={goOutput("remain")} active={view === "remain"}
           value={<Kg value={o.remaining} />}
           meta={o.over > 0 ? <>Vượt kế hoạch <span className="font-semibold text-slate-700">{fmt(o.over)}</span> kg</> : "Kế hoạch kỳ − đã làm trong kỳ"} />
+        {/* R8 (chốt 2026-12-01): phần khách cắt bớt. Chỉ hiện khi kỳ có lệnh đóng vì "Khách không lấy" — không có thì màn như cũ. */}
+        {o.cut > 0 && (
+          <KpiCard icon={PackageX} accent="rose" label="Giảm do khách" hint="Lệnh đóng vì khách không lấy" delay={280}
+            onClick={goOutput("cut")} active={view === "cut"}
+            value={<Kg value={o.cut} />}
+            meta={<>{fmt(o.cut_count || 0)} lệnh · <span className="font-semibold text-slate-700">{o.cut_rate == null ? "—" : `${o.cut_rate}%`}</span> SL đặt trong kỳ ({fmt(o.plan_gross || 0)} kg)</>} />
+        )}
         <KpiCard icon={PackageX} accent={o.scrap > 0 ? "rose" : "slate"} label="Phế phẩm" hint="Theo Quản lý phế" delay={210} onClick={goOutput("scrap")} active={view === "scrap"}
           value={<Kg value={o.scrap} />}
           meta={<>Tỷ lệ phế <span className="font-semibold text-slate-700">{o.scrap_rate == null ? "—" : `${o.scrap_rate}%`}</span></>} />
@@ -999,6 +1008,30 @@ function ProdView({ p, period }) {
           <button type="button" onClick={() => navigate("/inventory")} className="mt-3 text-xs font-medium text-blue-600 hover:underline">Xem tồn kho →</button>
         </Panel>
       </div>
+
+      {/* R8: % sản lượng bị khách cắt theo khách hàng — chỉ hiện khi kỳ có phần bị cắt */}
+      {cutCust.length > 0 && (
+        <Panel delay={420} icon={PackageX} title="Sản lượng bị khách cắt"
+          subtitle={`${periodLb} · tỉ lệ tính trên SL đặt trong kỳ của riêng từng khách`}>
+          <ul className="divide-y divide-slate-100">
+            {cutCust.map((k) => (
+              <li key={k.customer} className="py-2.5 first:pt-0">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 truncate text-sm font-medium text-slate-800" title={k.customer}>{k.customer}</span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-rose-600">
+                    {k.percent == null ? "—" : `${k.percent}%`}
+                    <span className="ml-1.5 text-xs font-medium text-slate-400">−{fmt(k.cut)} kg</span>
+                  </span>
+                </div>
+                <div className="mt-1.5"><Bar height={6} segments={[{ pct: pct(k.cut, k.plan_gross), color: C.overdue, title: `Bị cắt ${fmt(k.cut)} kg` }]} /></div>
+                <div className="mt-1 text-xs text-slate-500">
+                  SL đặt {fmt(k.plan_gross)} · đã làm {fmt(k.actual)} kg · {fmt(k.order_count)} lệnh
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
 
       {/* Hàng 4 · Danh sách chi tiết theo thẻ đang chọn */}
       <div ref={listRef} className="scroll-mt-4">

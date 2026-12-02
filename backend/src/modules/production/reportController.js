@@ -776,12 +776,32 @@ exports.director = async (req, res) => {
           output: { // sản lượng (kg): kế hoạch = chuyển từ kỳ trước + lệnh mới; thực tế = làm ra trong kỳ
             plan: s.plan, carry_plan: s.carry_plan, new_plan: s.new_plan, actual: s.actual, progress: s.actual,
             remaining: s.remaining, over: s.over,
+            // R8: SL đặt − Giảm do khách = KH hiệu lực (plan)
+            plan_gross: s.plan_gross, cut: s.cut, cut_count: s.cut_count,
+            cut_rate: s.plan_gross > 0 ? Math.round(s.cut / s.plan_gross * 1000) / 10 : null,
             // G1: chưa có thành phẩm (fin = 0) thì tỷ lệ phế không có nghĩa → null (web hiện "—"), không báo 100%
             scrap: r1(scrap), scrap_rate: fin > 0 ? Math.round(scrap / (fin + scrap) * 1000) / 10 : null,
             non_kg_count: s.non_kg_count,
           },
           orders: { total: s.total, carry: s.carry_count, new: s.new_count, done: s.done, running: s.running,
             wait_nvl: s.wait_nvl, not_started: s.not_started, cancelled: s.cancelled, overdue: s.overdue },
+          // R8: "% sản lượng bị khách cắt" theo khách hàng — mẫu số là SL đặt trong kỳ CỦA RIÊNG khách đó.
+          // Chỉ cộng lệnh KG (cùng quy ước mọi số sản lượng); lệnh không gán khách gộp vào 1 dòng.
+          cut_by_customer: (() => {
+            const by = new Map();
+            for (const o of list) {
+              if (!o.is_kg || o.plan_gross <= 0) continue;
+              const name = o.customer_name || 'Không có khách hàng';
+              const g = by.get(name) || { customer: name, plan_gross: 0, cut: 0, actual: 0, order_count: 0 };
+              g.plan_gross += o.plan_gross; g.cut += o.cut; g.actual += o.actual; g.order_count += 1;
+              by.set(name, g);
+            }
+            return [...by.values()]
+              .map((g) => ({ ...g, plan_gross: r1(g.plan_gross), cut: r1(g.cut), actual: r1(g.actual),
+                percent: g.plan_gross > 0 ? Math.round(g.cut / g.plan_gross * 1000) / 10 : null }))
+              .filter((g) => g.cut > 0)
+              .sort((a, b) => b.cut - a.cut);
+          })(),
           order_list: list,      // bảng chi tiết cuối tab
           scrap_days: scrapDays, // bảng chi tiết khi chọn thẻ Phế phẩm
           shortages: shortQ.rows.map((r) => ({ code: r.code, name: r.name, unit: r.unit, need: r1(r.need),
