@@ -2,7 +2,38 @@
 const { decodeToken, isSessionActive } = require('../modules/auth/authController');
 const { calculateEffectivePermissions } = require('../modules/auth/roleController');
 const db = require('./db');
-const { runWithUser } = require('./requestContext');
+const { runWithUser, userName } = require('./requestContext');
+
+const CHANGE_PASSWORD_PATH = '/api/auth/change-password';
+/** Request này có đúng là route tự đổi mật khẩu? (so trên đường dẫn đầy đủ, bỏ query) */
+function isPasswordChangeRoute(req) {
+  return req.method === 'POST'
+    && String(req.originalUrl || '').split('?')[0].replace(/\/+$/, '') === CHANGE_PASSWORD_PATH;
+}
+
+// Chưa chạy migrate (thiếu cột must_change_password) thì KHÔNG để mọi request lỗi 500 — bỏ chốt
+// chặn và cảnh báo 1 lần, giống cách token_version/revoked_tokens đang làm ở authController.
+let warnedNoMustChange = false;
+const USER_SQL = (extra) => `
+  SELECT u.id, u.username, u.full_name, u.status, u.team, u.linked_worker,
+         COALESCE(u.permissions, '{}'::jsonb) AS user_permissions,
+         ${extra}
+         r.id AS role_id, r.name AS role_name,
+         COALESCE(r.is_admin, FALSE) AS is_admin
+   FROM users u LEFT JOIN roles r ON r.id = u.role_id
+   WHERE u.id = $1 AND u.is_deleted = FALSE AND u.status = 'Hoạt động'`;
+async function fetchUser(userId) {
+  try {
+    return await db.query(USER_SQL('COALESCE(u.must_change_password, FALSE) AS must_change_password,'), [userId]);
+  } catch (e) {
+    if (e.code !== '42703') throw e;
+    if (!warnedNoMustChange) {
+      warnedNoMustChange = true;
+      console.warn('[auth] Chưa migrate must_change_password — chốt bắt đổi mật khẩu đang TẮT. Chạy: npm run migrate');
+    }
+    return await db.query(USER_SQL(''), [userId]);
+  }
+}
 
 /**
  * Middleware xác thực phiên đăng nhập.
@@ -22,19 +53,22 @@ module.exports = async function requireAuth(req, res, next) {
     if (!(await isSessionActive(payload))) {
       return res.status(401).json({ message: 'Phiên đăng nhập đã kết thúc, vui lòng đăng nhập lại' });
     }
-    const { rows } = await db.query(
-      `SELECT u.id, u.username, u.full_name, u.status, u.team, u.linked_worker,
-              COALESCE(u.permissions, '{}'::jsonb) AS user_permissions,
-              r.id AS role_id, r.name AS role_name,
-              COALESCE(r.is_admin, FALSE) AS is_admin
-       FROM users u LEFT JOIN roles r ON r.id = u.role_id
-       WHERE u.id = $1 AND u.is_deleted = FALSE AND u.status = 'Hoạt động'`,
-      [userId]
-    );
+    const { rows } = await fetchUser(userId);
     if (!rows[0]) return res.status(401).json({ message: 'Tài khoản không tồn tại hoặc đã bị vô hiệu hóa' });
 
     req.userId = userId;
     req.user   = rows[0];
+
+    // S1-26 — Bắt đổi mật khẩu lần đầu. Chốt ở ĐÂY (backend) nên áp cho MỌI route đi qua
+    // requireAuth, kể cả route thêm sau này; không thể lách bằng cách gọi API trực tiếp.
+    // Miễn trừ duy nhất: chính route đổi mật khẩu — nếu chặn cả nó thì tài khoản bị khóa chết.
+    // (/auth/me và /auth/logout là route công khai, không đi qua requireAuth, nên vẫn gọi được.)
+    if (req.user.must_change_password && !isPasswordChangeRoute(req)) {
+      return res.status(403).json({
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        message: 'Bạn phải đổi mật khẩu trước khi sử dụng hệ thống',
+      });
+    }
     
     // Tính quyền hiệu lực (kế thừa từ role cha)
     let rolePerms = {};
@@ -55,7 +89,7 @@ module.exports = async function requireAuth(req, res, next) {
     
     req.user.permissions = merged;
     // K-16: phần còn lại của request chạy trong ngữ cảnh user → sổ cái kho ghi được người thực hiện
-    runWithUser({ id: req.user.id, name: req.user.full_name || req.user.username }, next);
+    runWithUser({ id: req.user.id, name: userName(req.user) }, next);
   } catch (err) {
     console.error('[requireAuth]', err);
     res.status(500).json({ message: 'Lỗi xác thực, vui lòng thử lại' });

@@ -372,6 +372,99 @@ export function PeriodHistoryDialog({ onClose }) {
   );
 }
 
+/* ---- Q3 / S1-22 — Hộp thoại "Nhật ký đóng lệnh" của MỘT lệnh ----
+   Vì sao cần: "Hủy hoàn thành" đưa 5 cột cờ đóng trên lệnh về NULL và xoá dòng duyệt của tháng,
+   nên nhìn vào lệnh thì KHÔNG còn thấy nó từng bị đóng. Mà việc hủy đóng làm ĐỔI SỐ báo cáo sản
+   lượng của tháng đã chốt. Đây là chỗ duy nhất tra được: ai đóng, lúc nào, lý do gì, ai hủy. */
+const LOG_ACTIONS = {
+  dong: { label: "Đóng lệnh", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+  huy_dong: { label: "Hủy hoàn thành", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+};
+
+/* Phần hiển thị DÙNG CHUNG cho nhật ký đóng của LỆNH SẢN XUẤT và của ĐƠN HÀNG (D9).
+   Hai bảng nhật ký khác nhau và tên cột khác nhau, nên mỗi bên tự chuẩn hoá dòng về đúng hình dạng
+   dưới đây rồi truyền vào — không nhân bản phần hiển thị (luật 10).
+   Mỗi dòng: { id, action, at, by, reason_label, note, status_before, status_after,
+               closed_at_before, closed_by_name_before, extra } */
+function CloseLogDialogBase({ title, emptyText, actions, load, undoLabel, onClose }) {
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState(null);
+  const run = useCallback(async () => {
+    setErr(null);
+    try { setRows(await load()); }
+    catch (e) { setErr(e.message || "Không tải được nhật ký"); setRows(null); }
+  }, [load]);
+  useEffect(() => { run(); }, [run]);
+
+  return (
+    <Dialog title={title} onClose={onClose} wide
+      footer={<button type="button" onClick={onClose} className="btn-ghost">Đóng</button>}>
+      {err && <LoadError message={err} onRetry={run} />}
+      {!rows && !err && <p className="text-slate-400">Đang tải…</p>}
+      {rows?.length === 0 && <p className="text-slate-400">{emptyText}</p>}
+      {rows?.length > 0 && (
+        <ul className="space-y-3">
+          {rows.map((r) => {
+            const a = actions[r.action] || { label: r.action, cls: "bg-slate-100 text-slate-600 border-slate-200" };
+            return (
+              <li key={r.id} className="border-l-2 border-slate-200 pl-3">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${a.cls}`}>{a.label}</span>
+                  <span className="text-xs text-slate-500 tabular-nums">{fmtDateTime(r.at)}</span>
+                  {r.by && <span className="text-xs text-slate-500">· {r.by}</span>}
+                </div>
+                <div className="mt-1 text-sm text-slate-700">
+                  {r.reason_label && <>Lý do: <span className="font-medium">{r.reason_label}</span></>}
+                  {r.note ? <span className="text-slate-500"> · {r.note}</span> : null}
+                </div>
+                {r.status_before && r.status_after && r.status_before !== r.status_after && (
+                  <div className="mt-0.5 text-xs text-slate-500">Trạng thái: {r.status_before} → {r.status_after}</div>
+                )}
+                {r.action === undoLabel && (
+                  <div className="mt-0.5 text-xs text-slate-500">
+                    Lần đóng bị hủy: {r.closed_by_name_before || "—"}
+                    {r.closed_at_before ? ` · ${fmtDateTime(r.closed_at_before)}` : ""}
+                    {r.extra || null}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Dialog>
+  );
+}
+
+export function ClosingLogDialog({ orderId, orderCode, onClose }) {
+  const load = useCallback(async () => ((await production.closingLog(orderId)).data || []).map((r) => ({
+    id: r.id, action: r.action, at: r.created_at, by: r.created_by_name,
+    reason_label: r.reason_label, note: r.close_note,
+    status_before: r.status_before, status_after: r.status_after,
+    closed_at_before: r.closed_at_before, closed_by_name_before: r.closed_by_name_before,
+    // Chỉ LỆNH SẢN XUẤT mới có: hủy đóng lệnh làm đổi số báo cáo sản lượng tháng đã chốt.
+    extra: r.affected_month
+      ? <> · <span className="font-medium text-amber-700">đổi số báo cáo tháng {monthVi(r.affected_month)}</span></>
+      : null,
+  })), [orderId]);
+  return (
+    <CloseLogDialogBase
+      title={`Nhật ký đóng lệnh${orderCode ? " · " + orderCode : ""}`}
+      emptyText="Lệnh này chưa từng được đóng hay hủy đóng."
+      actions={LOG_ACTIONS} undoLabel="huy_dong" load={load} onClose={onClose} />
+  );
+}
+
+export function ClosingLogButton({ orderId, orderCode }) {
+  const [open, setOpen] = useState(false);
+  return (<>
+    <button type="button" onClick={() => setOpen(true)} className="btn-ghost" title="Ai đã đóng / hủy đóng lệnh này, lúc nào, lý do gì">
+      <History size={16} aria-hidden="true" /> Nhật ký đóng
+    </button>
+    {open && <ClosingLogDialog orderId={orderId} orderCode={orderCode} onClose={() => setOpen(false)} />}
+  </>);
+}
+
 /* ---- Nút nhỏ mở lịch sử đợt chốt (dùng trong vùng bộ lọc màn LSX) ---- */
 export function PeriodHistoryButton() {
   const [open, setOpen] = useState(false);
@@ -380,5 +473,45 @@ export function PeriodHistoryButton() {
       <History size={15} aria-hidden="true" /> Lệnh đã đóng
     </button>
     {open && <PeriodHistoryDialog onClose={() => setOpen(false)} />}
+  </>);
+}
+
+
+/* ---- D9 — Nhật ký đóng / "Hủy hoàn thành" của MỘT ĐƠN HÀNG ----
+   Vì sao cần: "Hủy hoàn thành" đơn đưa close_reason / close_note / closed_by / closed_by_name /
+   closed_at / unshipped_amount trên đơn về NULL, nên nhìn vào đơn thì KHÔNG còn thấy nó từng bị
+   đóng, cũng không biết AI đóng và ĐÓNG LÚC NÀO. Bảng sales_order_close_log vẫn giữ, nhưng trước
+   bản này không có đường nào xem từ app — phải mở CSDL mới tra được. Đây là đường đó.
+   KHÔNG có mục "đổi số báo cáo tháng" như nhật ký lệnh: đã dò 2026-12-05, hủy hoàn thành đơn không
+   làm đổi số báo cáo nào (báo cáo đơn lọc theo ngày ĐẶT đơn). */
+const SO_LOG_ACTIONS = {
+  close: { label: "Đóng đơn", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+  reopen: { label: "Hủy hoàn thành", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+};
+
+export function SalesOrderCloseLogDialog({ orderId, orderCode, onClose }) {
+  const load = useCallback(async () => ((await salesOrders.closeLog(orderId)).data || []).map((r) => ({
+    id: r.id, action: r.action, at: r.acted_at, by: r.acted_by_name,
+    reason_label: r.reason_label, note: r.note,
+    status_before: r.status_before, status_after: r.status_after,
+    closed_at_before: r.closed_at_before, closed_by_name_before: r.closed_by_name_before,
+  })), [orderId]);
+  return (
+    <CloseLogDialogBase
+      title={`Nhật ký đóng đơn${orderCode ? " · " + orderCode : ""}`}
+      emptyText="Đơn này chưa từng được đóng hay hủy hoàn thành."
+      actions={SO_LOG_ACTIONS} undoLabel="reopen" load={load} onClose={onClose} />
+  );
+}
+
+/* Nút hiện cho MỌI đơn, không chỉ đơn đang đóng — vì đơn ĐÃ bị hủy hoàn thành mới là lúc cần tra
+   nhất, mà lúc đó mọi cờ đóng trên đơn đã NULL (cùng lý lẽ với nhật ký lệnh, D8). */
+export function SalesOrderCloseLogButton({ orderId, orderCode }) {
+  const [open, setOpen] = useState(false);
+  return (<>
+    <button type="button" onClick={() => setOpen(true)} className="btn-ghost" title="Ai đã đóng / hủy hoàn thành đơn này, lúc nào, lý do gì">
+      <History size={16} aria-hidden="true" /> Nhật ký đóng
+    </button>
+    {open && <SalesOrderCloseLogDialog orderId={orderId} orderCode={orderCode} onClose={() => setOpen(false)} />}
   </>);
 }

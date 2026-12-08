@@ -1,4 +1,8 @@
 const db = require('../../core/db');
+// S1-21: phạm vi dữ liệu theo nhà máy cho HAI đường phế có nối tới lệnh sản xuất.
+// Các đường phế khác (phiếu ghi nhận theo ngày, tổng hợp, thống kê) KHÔNG nối được: phế ghi theo
+// NGÀY + NHÂN VIÊN, không gắn lệnh cũng không gắn nhà máy (thiết kế §9) → không có cột nào để lọc.
+const { poScopeCond } = require('../../core/lib/scopeGuard');
 const { vnToday } = require('../../core/lib/dates');
 const { scrapByDay } = require('../../core/lib/scrapSummary');
 const { applyStock, stockErrorResponse } = require('../../core/lib/stock');
@@ -29,6 +33,8 @@ exports.getDailyWos = async (req, res) => {
     if (!worker_name) return res.status(400).json({ message: 'Thiếu worker_name' });
 
     // Lấy các lệnh SX liên quan đến nhân viên trong ngày ghi nhận (bao gồm đang sản xuất hoặc đã cập nhật trong ngày)
+    const wosParams = [worker_name, date];
+    const wosScope = poScopeCond(req, wosParams);   // S1-21
     const { rows } = await db.query(`
       SELECT 
         po.id as order_id,
@@ -50,9 +56,10 @@ exports.getDailyWos = async (req, res) => {
           pt.status IN ('Chờ', 'Đang sản xuất', 'Tạm dừng', 'Chờ nguyên vật liệu')
           OR pt.updated_at::date = $2::date
         )
+        AND (${wosScope})
       GROUP BY po.id, po.order_code, po.product_id, p.product_name, p.product_code, p.unit
       ORDER BY last_completed_at DESC
-    `, [worker_name, date]);
+    `, wosParams);
 
     res.json(rows);
   } catch (err) {
@@ -242,6 +249,8 @@ exports.getDailyDetails = async (req, res) => {
     if (!worker_name || !date) return res.status(400).json({ message: 'Thiếu thông tin' });
 
     // Fetch tasks completed by worker on this date
+    const detParams = [worker_name, date];
+    const detScope = poScopeCond(req, detParams);   // S1-21
     const tasksQuery = await db.query(`
       SELECT 
         pt.id as task_id,
@@ -259,8 +268,9 @@ exports.getDailyDetails = async (req, res) => {
       WHERE pt.assigned_worker = $1
         AND pt.status = 'Hoàn thành'
         AND pt.updated_at::date = $2
+        AND (${detScope})
       ORDER BY po.order_code ASC, pt.stage ASC
-    `, [worker_name, date]);
+    `, detParams);
 
     // Fetch scrap recorded for this worker on this date
     const scrapQuery = await db.query(`

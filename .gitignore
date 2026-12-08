@@ -47,3 +47,6 @@ backend/test-*.js
 # Bản sao lưu dữ liệu PRD (dữ liệu khách hàng thật) — KHÔNG commit
 Backup_*.zip
 *.dump
+
+# Báo cáo chẩn đoán khi test chập chờn (scripts/run-tests.js tự ghi) — chỉ để xem, không lên git
+backend/.test-reports/

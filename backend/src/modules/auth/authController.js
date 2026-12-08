@@ -75,10 +75,22 @@ function verifyPassword(pw, stored) {
   try { return crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(hash, 'hex')); } catch { return false; }
 }
 
+// Quy tắc mật khẩu khi người dùng TỰ đổi (chủ dự án chốt 2026-12-02): tối thiểu 8 ký tự,
+// phải có cả chữ và số. PUT /users/:id (admin đặt hộ) giữ nguyên tối thiểu 6 — siết chỗ đó là task riêng.
+const MIN_NEW_PASSWORD = 8;
+exports.passwordRuleError = (pw) => {
+  const s = String(pw == null ? '' : pw);
+  if (s.length < MIN_NEW_PASSWORD) return `Mật khẩu mới phải có ít nhất ${MIN_NEW_PASSWORD} ký tự`;
+  if (s.length > 100) return 'Mật khẩu mới quá dài (tối đa 100 ký tự)';
+  if (!/[A-Za-zÀ-ỹ]/.test(s) || !/[0-9]/.test(s)) return 'Mật khẩu mới phải có cả chữ và số';
+  return null;
+};
+
 // ── User payload (không trả password_hash) ──────────────────────────────────
 async function userPayload(id) {
   const { rows } = await db.query(`
     SELECT u.id, u.username, u.full_name, u.status, u.team, u.linked_worker,
+           COALESCE(u.must_change_password, FALSE) AS must_change_password,
            e.employee_code,
            r.id AS role_id, r.name AS role_name, COALESCE(r.is_admin, FALSE) AS is_admin, COALESCE(r.permissions, '{}'::jsonb) AS permissions
     FROM users u 
@@ -155,6 +167,46 @@ exports.logout = async (req, res) => {
   res.json({ message: 'Đã đăng xuất' });
 };
 
+// Tự đổi mật khẩu của CHÍNH MÌNH. Cần đăng nhập (requireAuth đặt ở route), không cần quyền gì —
+// đây là cách duy nhất để tài khoản bị must_change_password tự thoát ra.
+// Đổi xong tăng token_version → MỌI phiên cũ (kể cả phiên đang gọi) hết hiệu lực ngay: nếu mật khẩu
+// mặc định đã bị người khác biết và họ đang có phiên, phiên đó chết theo.
+exports.changePassword = async (req, res) => {
+  const client = await db.pool.connect();
+  try {
+    const { old_password: oldPw, new_password: newPw } = req.body || {};
+    await client.query('BEGIN');
+    const bail = async (code, message) => { await client.query('ROLLBACK'); return res.status(code).json({ message }); };
+
+    const u = (await client.query(
+      `SELECT id, password_hash FROM users WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`,
+      [req.userId])).rows[0];
+    if (!u) return bail(401, 'Tài khoản không tồn tại');
+
+    if (typeof oldPw !== 'string' || typeof newPw !== 'string') {
+      return bail(400, 'Cần nhập mật khẩu hiện tại và mật khẩu mới');
+    }
+    // Kiểm mật khẩu CŨ trước khi xét mật khẩu mới: không để người lạ mượn phiên dò quy tắc mật khẩu.
+    if (!verifyPassword(oldPw, u.password_hash)) return bail(401, 'Mật khẩu hiện tại không đúng');
+
+    const ruleErr = exports.passwordRuleError(newPw);
+    if (ruleErr) return bail(400, ruleErr);
+    if (newPw === oldPw) return bail(400, 'Mật khẩu mới phải khác mật khẩu hiện tại');
+
+    await client.query(
+      `UPDATE users SET password_hash = $2, must_change_password = FALSE,
+              token_version = COALESCE(token_version, 0) + 1
+        WHERE id = $1`,
+      [u.id, hashPassword(newPw)]);
+    await client.query('COMMIT');
+    res.json({ message: 'Đã đổi mật khẩu. Vui lòng đăng nhập lại.' });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[changePassword]', err);
+    res.status(500).json({ message: 'Lỗi khi đổi mật khẩu' });
+  } finally { client.release(); }
+};
+
 // Phiên còn hiệu lực: chưa bị thu hồi (đăng xuất) và đúng phiên bản mật khẩu hiện tại.
 // Gộp 1 truy vấn; dùng chung cho /auth/me và middleware requireAuth.
 let warnedNoMigration = false;
@@ -194,15 +246,19 @@ exports.decodeToken = (token) => {
 exports.verifyToken = (token) => exports.decodeToken(token)?.userId || null;
 
 // Tạo tài khoản admin mặc định nếu DB chưa có user nào (kể cả chưa bị xóa)
-exports.ensureSeedAdmin = async () => {
+// conn: cho test chạy trong transaction rồi ROLLBACK (không để lại dữ liệu rác). Mặc định dùng pool.
+exports.ensureSeedAdmin = async (conn = db) => {
   try {
-    const { rows } = await db.query(`SELECT COUNT(*)::int AS n FROM users WHERE is_deleted = FALSE`);
+    const { rows } = await conn.query(`SELECT COUNT(*)::int AS n FROM users WHERE is_deleted = FALSE`);
     if (rows[0].n > 0) return;
-    const role = (await db.query(`SELECT id FROM roles WHERE is_admin = TRUE LIMIT 1`)).rows[0];
-    await db.query(
-      `INSERT INTO users (username, password_hash, full_name, role_id) VALUES ($1,$2,$3,$4)`,
+    const role = (await conn.query(`SELECT id FROM roles WHERE is_admin = TRUE LIMIT 1`)).rows[0];
+    // must_change_password = TRUE: mật khẩu mặc định có trong mã nguồn public nên BẮT đổi ngay
+    // lần đăng nhập đầu (S1-26). Chốt chặn thật nằm ở requireAuth, không chỉ ẩn trên UI.
+    await conn.query(
+      `INSERT INTO users (username, password_hash, full_name, role_id, must_change_password)
+       VALUES ($1,$2,$3,$4,TRUE)`,
       ['admin', hashPassword('admin123'), 'Quản trị viên', role?.id || null]
     );
-    console.log('✅ Đã tạo tài khoản mặc định: admin / admin123 (hãy đổi mật khẩu sau khi đăng nhập lần đầu)');
+    console.log('✅ Đã tạo tài khoản mặc định: admin / admin123 — PHẢI đổi mật khẩu ngay khi đăng nhập lần đầu mới dùng được hệ thống');
   } catch (e) { console.error('Seed admin lỗi:', e.message); }
 };

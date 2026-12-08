@@ -1,62 +1,105 @@
 # Project MES — Bao Bì Ngọc An Thư
 
-Hệ thống MES (Manufacturing Execution System) cho nhà máy bao bì nhựa. Web app quản lý: đơn hàng/kinh doanh, sản xuất, tồn kho, kỹ thuật (BOM/specs), tái chế, master data, báo cáo giám đốc.
+Hệ thống MES cho nhà máy bao bì nhựa (thổi màng → cắt túi): đơn hàng/kinh doanh, sản xuất, tồn kho, kỹ thuật (BOM/specs), tái chế, master data, báo cáo giám đốc.
 
-> **Ngôn ngữ trả lời: tiếng Việt.** Người dùng là chủ dự án, không phải dev chuyên sâu — ưu tiên giải thích rõ ràng, tránh thuật ngữ thừa.
+> **Trả lời tiếng Việt.** Người dùng là chủ dự án, không phải dev chuyên sâu: giải thích rõ, ít thuật ngữ.
+> Kết quả audit 12/2026 nằm ở `docs/audit/01`–`09`. Đọc file liên quan trước khi sửa vùng đó.
 
----
+## Stack và lệnh chạy
 
-## Stack & cách chạy
+- **Frontend:** React 18 + react-router, Vite 5 (port 5173), Tailwind 3, recharts, react-hot-toast.
+  - Entry: `src/main.jsx` → `MesApp.jsx` (ở gốc repo, khoảng 1.400 dòng) + `src/modules/`.
+  - Lệnh: `npm run dev` · `npm run build`. **Chưa có lint, chưa có test web.**
+- **Backend:** Express 4 + node-pg (port 4000). Entry `backend/server.js`.
+  - Lệnh: `cd backend && npm run dev` · `npm start` · `npm run migrate`.
+- **DB:** PostgreSQL, DB `mes`. Thông tin kết nối ở `backend/.env` (gitignored). Không ghi mật khẩu, kể cả mật khẩu đăng nhập app, vào code, log hay file commit.
+- **Test backend** (chưa có `npm test`):
+  `cd backend && node --test --test-concurrency=1 tests/*.test.js`
+  - Chạy trên DB riêng `mes_test_*`. Helper chặn tên DB khác (`tests/helpers/db.js`).
+  - Chạy 1 file: `node --test tests/<tên>.test.js`.
+  - Hiện có 48 lỗi đã biết trên `main` (test HR, test lạc hậu, DB test bẩn; xem `docs/audit/07`). Không coi đó là lỗi do mình gây ra, nhưng **không để tăng thêm lỗi**.
+- **Mobile:** repo riêng `xone184/MES_Mobile` (Expo + React Native + TS). Thư mục `/mobile/` bị gitignore. Chấm công/kiosk/ghi cuộn nhanh của mobile cần code ở nhánh `mobile-hr`, chưa có trên `main`.
 
-**Frontend:** React 18 + react-router (SPA), Vite 5 (port 5173), Tailwind, recharts, react-hot-toast.
-- Entry: `MesApp.jsx` (root, ~1360 dòng) + `src/` modules.
-- Chạy: `npm run dev`
+## Cấu trúc
 
-**Backend:** Express + node-pg (port 4000).
-- Entry: `backend/server.js`
-- Chạy: `cd backend && npm run dev` (hoặc `npm start`)
-- Migrate DB: `cd backend && npm run migrate`
+7 nhóm nghiệp vụ dùng chung cho backend và frontend: `auth · sales · production · inventory · engineering · masterData · recycling` (+ `reports` ở web).
+- Backend: `backend/src/modules/<nhóm>/` gồm `*.route.js` + `*Controller.js`. Lõi ở `backend/src/core/` và `core/lib/`.
+- Frontend: `src/modules/<nhóm>/`. Component dùng chung ở `src/components.jsx` (`Modal`, `useDialog`, `DataTable`, `SearchSelect`, `Pagination`, `LoadError`…).
+- Lỗi async: `core/asyncErrors.js` (nạp đầu `server.js`) đưa Promise reject về error handler → 500. Vẫn viết `try/catch/finally { client.release() }`.
 
-**DB:** PostgreSQL, database tên `mes`. Credentials nằm trong `backend/.env` (gitignored — KHÔNG hardcode mật khẩu vào code hay file commit). Login app: admin / admin123.
+## Một định nghĩa cho một quy tắc (bắt buộc dùng, không tự viết lại)
 
----
+| Việc | Chỉ dùng |
+|---|---|
+| Thay đổi tồn kho | `applyStock()` trong `core/lib/stock.js`. Không UPDATE tồn trực tiếp. Lỗi thiếu tồn → `if (stockErrorResponse(res, err)) return;` |
+| Quyền xem / ghi tiền | `canViewAmounts(req, app)` / `canEditAmounts(req, app)` trong `core/lib/money.js` |
+| "Phiếu giao tính tiền" | `PAYABLE_NOTE_STATUSES` hoặc `moneyNoteFilter(alias)`. Không tự viết `<> 'Đã hủy'` |
+| Tổng phải thu / đã thu / còn nợ | `receivableTotals()` trong `core/lib/receivables.js` |
+| Phân bổ phiếu thu | `allocateCustomer` / `rebuildCustomer` (FIFO phiếu cũ nhất trước) |
+| Khóa thông số `spec_key` | `buildSpecKey` **của backend** (`core/lib/specs.js`). Thứ tự: Số lớp, Chiều dài, Chiều ngang (Rộng), Độ dày, Màu sắc. Specs rỗng = `'\|\|\|\|'`. **Không dùng `buildSpecKey` ở `src/specs.js`** (sai thứ tự, chưa ai gọi) |
+| Trạng thái đơn theo sản xuất | `core/lib/orderStatus.js`. Theo giao hàng: `updateOrderStatusAfterDelivery` |
+| Lệnh/đơn đã đóng tay | Mọi đường tự đổi trạng thái phải tôn trọng `close_reason IS NOT NULL` |
+| Khung ngày chốt lệnh | `core/lib/monthClose.js` (`assertCloseWindow`) |
+| Ngưỡng, tỷ lệ, thông tin công ty | `app_settings` qua `core/lib/settings.js`. Không gõ cứng giá trị mới |
 
-## Cấu trúc module
+Sửa một quy tắc thì grep **hết** nơi dùng và mọi cửa vào (web, mobile, import, API).
 
-Backend và frontend chia **cùng 7 nhóm nghiệp vụ**:
-`auth · sales · production · inventory · engineering · masterData · recycling` (+ `reports` ở frontend).
+## Phân quyền và bảo mật (từ audit 06)
 
-- **Backend module:** `backend/src/modules/<nhóm>/` gồm `*.route.js` + `*Controller.js`.
-- **Lỗi async (Express 4):** `core/asyncErrors.js` (nạp đầu `server.js`) chuyển mọi Promise reject trong handler về error handler cuối → 500, không sập server. `db.js` bọc `pool.connect()`: `ROLLBACK` lỗi chỉ ghi log + hủy kết nối khi release (không ném, không che lỗi thật). Vẫn nên viết `try/catch/finally { client.release() }` như cũ.
-- **Backend core:** `backend/src/core/db.js`, `genericCrud.js`, và `core/lib/`:
-  - `stock.js` — `applyStock(client, {product_id, location_id, delta, unit, specs, spec_key, lot_code, trx_type, ref_code, note})`: **hàm duy nhất** để thay đổi tồn kho + ghi `inventory_transactions` (kèm cột `delta` CÓ DẤU để đối soát). Luôn mutate tồn qua đây, đừng UPDATE trực tiếp. Trừ tồn là 1 câu UPDATE có điều kiện (khóa dòng + kiểm đủ + trừ cùng lúc) — thiếu thì ném `StockShortageError`; trong `catch` của controller gọi `if (stockErrorResponse(res, err)) return;` để trả 400. `clampZero` đã bỏ (bị bỏ qua). CSDL có `CHECK (quantity >= 0)` làm lưới an toàn.
-  - `money.js` — `canViewAmounts(req, app)` / `canEditAmounts(req, app)`: cổng phân quyền xem / ghi tiền. **Định nghĩa DUY NHẤT "phiếu giao tính tiền / đã giao"**: `PAYABLE_NOTE_STATUSES` (tham số SQL) hoặc `moneyNoteFilter(alias)` (chèn vào WHERE). KHÔNG tự viết `NOT IN ('Bản nháp','Đã hủy')` / `<> 'Đã hủy'`.
-  - Tổng phải thu / đã thu / còn nợ / trả trước toàn công ty: **chỉ** lấy từ `receivableTotals()` (`receivables.js`) — Dashboard, Báo cáo giám đốc, Báo cáo công nợ cùng một nguồn; không tự `SUM(paid_amount)` (thiếu tiền trả trước).
-  - `specs.js` — `buildSpecKey(specs)` = `SPEC_NAMES.map(n => s[n]||'').join('|')`. Specs rỗng → `'||||'` (5 trường, 4 dấu `|`), **KHÔNG phải** `''`. SPEC_NAMES = ['Số lớp','Chiều dài','Chiều ngang (Rộng)','Độ dày','Màu sắc'].
-  - `receivables.js` — công nợ phải thu. Khách trả 1 cục bằng **Phiếu thanh toán** (`payment_receipts`), tiền tự phân bổ vào phiếu giao còn nợ **cũ nhất trước** (`allocateCustomer`; mỗi phần = 1 dòng `delivery_payments.receipt_id`). Hủy / đổi ngày phiếu → `rebuildCustomer` (phân bổ lại từ đầu). Trả dư = tiền trả trước, tự trừ khi giao phiếu mới (gọi trong `ship`). Ngưỡng nợ xấu / hạn mức chặn tạo phiếu giao ở `app_settings` (`debt_bad_days`, `debt_limit_amount`).
-  - `units.js`, `deleteGuard.js`, `bomSync.js`.
-- **Frontend module:** `src/modules/<nhóm>/`. Dùng chung component ở `src/components.jsx`.
+- **Mọi route ghi phải kiểm quyền ở backend**: `requirePerm` / `requireAnyPerm` ở route, hoặc kiểm ngay đầu controller (`denyNoPerm`, `canEditAmounts`, chỉ-Admin). Ẩn nút ở web không thay cho kiểm backend.
+- Route mới **không được** chỉ dựa vào `requireAuth`. Route đọc dữ liệu nhạy cảm (tiền, báo cáo, thông tin khách/nhân viên) phải có quyền xem.
+- **Phạm vi dữ liệu** (`core/dataScope.js`) hiện chỉ áp ở 4 chỗ, và lỗi thì mở hết (fail-open). Đây là lỗ hổng đã biết. **Chưa chốt** cách sửa: không tự đổi hành vi, hỏi chủ dự án. Khi viết code mới, **không** dùng thêm mẫu `1=1` hay ghép chuỗi `escapeSql`.
+- SQL luôn dùng tham số `$1, $2…`. Tên cột/bảng động phải lấy từ whitelist trong code.
+- Không trả `pin_hash`, mật khẩu, token. Thông tin liên hệ khách đi qua `hideCustomerContact`.
+- Tệp upload: chỉ nhận loại tệp trong whitelist. Không mở `text/html` / `image/svg+xml` dạng dataURL.
 
-## Quy ước quan trọng
+## CSDL, transaction, chốt lệnh
 
-- **Tồn kho < 0:** không cho phép. Trừ tồn phải `SELECT ... FOR UPDATE` trong transaction (chống 2 phiếu trừ cùng lúc → cái save trước thắng, cái sau load lại + cảnh báo).
-- **Giao hàng:** state machine `DN_TRANSITIONS` trong `deliveryController.js`. Đơn tạo ra luôn ở trạng thái 'Bản nháp'. Giao vượt số lượng (over-delivery) chỉ **cảnh báo**, không chặn — đúng với nghiệp vụ của họ.
-- **Sản xuất:** trạng thái 'Hoàn thành' không cho sửa; đã có `posted_qty > 0` thì không cho đổi sản phẩm.
-- **Import từng dòng:** dùng SAVEPOINT / ROLLBACK TO SAVEPOINT để cô lập lỗi từng dòng.
+- Mọi thay đổi schema đi qua migration (`backend/migrations/`). Phần POST-MIGRATION phải **chạy lại được nhiều lần** (`IF NOT EXISTS`, `ON CONFLICT`…). Phải chịu được dữ liệu cũ xấu.
+- Thao tác ghi nhiều bảng: một transaction, kiểm điều kiện **sau khi** `FOR UPDATE`. Thứ tự khóa trong luồng NVL/đóng lệnh: **phiếu xuất → lệnh** (tránh deadlock).
+- Đã biết còn chỗ ghi ngoài transaction: `PUT /production-orders/:id` và `remove` LSX (`docs/audit/04` rủi ro 7). Sửa vùng này thì gom vào transaction.
+- Không DROP/TRUNCATE/DELETE không WHERE. Không chạy test, script hay backend nối vào PRD. Cần số liệu PRD thì đưa câu SELECT cho chủ dự án tự chạy.
+- **Chốt lệnh cuối tháng** (`closingController.js`): giữ cổng quyền `close_period` (+ `approve_material_loss` khi hao hụt vượt ngưỡng), khung ngày, chặn khi còn dòng đang chạy. Hủy đóng lệnh hiện **xóa dấu vết** người đóng và kết quả duyệt trong tháng. Chưa chốt có thêm log hay không: hỏi trước khi đổi.
+- **Audit log:** đã có `app_settings_log`, `sales_order_close_log`, `production_material_losses`, `production_closing_reviews`. Thao tác mới chạm tiền, trạng thái, quyền thì phải ghi được ai làm, lúc nào.
+- Nghiệp vụ cũ cần giữ: tồn không âm (có `CHECK (quantity >= 0)`); phiếu giao mới luôn 'Bản nháp' (state machine `DN_TRANSITIONS`); giao vượt chỉ cảnh báo; lệnh 'Hoàn thành' không sửa SP/SL; đã `posted_qty > 0` thì không đổi sản phẩm; không đặt tay lệnh sang 'Hoàn thành'; import từng dòng dùng SAVEPOINT.
+- Chặn tạm ở công đoạn Cắt (`productionController.js:257`, thiếu cuộn vẫn nhập TP): **chưa chốt**, không tự đổi.
 
-## Mobile
+## Hiệu năng (từ audit 08)
 
-App mobile ở repo **riêng**: `xone184/MES_Mobile` (Expo + React Native + TS). Thư mục `/mobile/` được gitignore, không thuộc repo này.
+- Danh sách mới phải phân trang phía server (mặc định có `LIMIT`). Không thêm danh sách trả toàn bộ bảng.
+- Không gọi query trong vòng lặp ở đường **đọc**. Gom bằng `= ANY($1)` hoặc JOIN.
+- Lọc theo ngày dạng khoảng (`created_at >= $1 AND created_at < $2`). Không ép kiểu cột trong WHERE.
+- Thêm index qua migration, và kiểm trước bằng `EXPLAIN`. Đã có 14 nhóm index trùng: không tạo thêm bản trùng.
+- Web: màn mới nên nạp bằng `React.lazy`. Thư viện nặng (`xlsx`) nạp khi cần.
 
----
+## Ranh giới kiến trúc: Core và Custom
 
-## ⚡ Quy trình làm việc tối ưu token
+- **Cấm** viết thêm logic riêng của khách hiện tại vào tầng lõi (`core/`, `applyStock`, `dataScope`, `genericCrud`…). Đã có sẵn những thứ gõ cứng sau; không nhân bản thêm: tên công đoạn 'Thổi'/'Cắt', nhà máy 'Nhà máy thổi'/'Nhà máy cắt', ca 'Ca 1..3', bộ 5 thông số, đơn vị kg cho Cắt, thông tin công ty, VAT.
+- Giá trị riêng của khách → `app_settings` hoặc bảng cấu hình. Nhãn trạng thái → một nguồn dùng chung, không gõ lại ở nhiều file.
+- **File mới không vượt 350 dòng.** File cũ đã quá dài (`productionController.js`, `Production.jsx`, `MesApp.jsx`, `DirectorReport.jsx`, `Orders.jsx`, `PermissionEditor.jsx`…): không làm dài thêm. Phần thêm mới tách ra file riêng.
+- Web: hộp thoại dùng `Modal`/`useDialog`; xác nhận xóa/hủy không dùng `window.confirm`/`alert` cho code mới; bảng danh sách dùng `DataTable`; màu lấy từ Tailwind / `src/ui.js`.
 
-Context được gửi lại toàn bộ mỗi lượt chat, nên phiên càng dài càng tốn. Giữ các nguyên tắc sau:
+## Quy trình làm việc (Spec-Driven)
 
-1. **Mỗi việc = 1 phiên.** Xong 1 đầu việc (fix xong 1 cụm lỗi, build xong 1 tính năng) → `/clear` hoặc mở session mới. Đừng dồn nhiều việc không liên quan vào 1 phiên dài.
-2. **Giao việc cụ thể.** Chỉ đúng file:dòng khi biết được (vd "sửa `inventoryController.js` chỗ validate số lượng") thay vì mô tả chung chung — để đỡ phải đọc dò nhiều file.
-3. **Quét rộng → dùng subagent Explore.** Khi cần tìm "chỗ nào dùng X" trên nhiều file, giao cho agent Explore: nó quét ở ngăn riêng, chỉ trả kết luận.
-4. **Đọc có mục tiêu.** Với file lớn (`MesApp.jsx`, `productionController.js`), đọc đúng đoạn cần (offset/limit) thay vì cả file.
-5. **Không đọc lại file vừa sửa** để "kiểm tra" — nếu Edit báo thành công là đã đúng.
-6. **File test & tài liệu rà soát:** giữ local, KHÔNG commit (đã có pattern trong `.gitignore`: `test_*.js`, `test-*.js`, `*.test.js`, `docs/ai/`...).
+1. **Đọc trước:** spec trong `docs/specs/` (nếu có) và file audit liên quan. Thay đổi chạm nghiệp vụ, DB hay phân quyền mà chưa có spec thì viết spec ngắn trước.
+2. **Trình bày kế hoạch và chờ xác nhận**, trừ khi là sửa nhỏ, rõ ràng, trong một file. Kế hoạch gồm: file bị tác động, thay đổi DB, rủi ro, cách kiểm, cách rollback.
+3. **TDD:** viết test thất bại trước (bug fix: test tái hiện bug), rồi code tối thiểu cho pass.
+4. **Không tự chọn giá trị nghiệp vụ** (mã, ngưỡng, tỷ lệ, quyền theo role). Hỏi chủ dự án. Điều đã chốt thì không đề xuất lại.
+5. **Git:** không commit/push nếu chưa được yêu cầu. Không `--force`, `--no-verify`, `reset --hard`. `.gitignore` đang bỏ qua `*.test.js` và `docs/ai/`: commit test là việc **chưa chốt**, hỏi trước.
+
+## Definition of Done
+
+Chỉ báo "xong" khi đủ:
+- [ ] Test liên quan đã chạy và **pass** (dán lệnh và kết quả). Số lỗi của cả bộ không tăng so với trước khi sửa.
+- [ ] Thay đổi API: đã gọi thử, gồm trường hợp **không có quyền → 403**.
+- [ ] Thay đổi DB: migration chạy được 2 lần liên tiếp trên DB test.
+- [ ] Thay đổi web: `npm run build` thành công.
+- [ ] Không còn `console.log` debug, không lộ secret.
+- [ ] Đã tick task trong plan / spec tương ứng.
+Lỗi thì báo thật kèm output. Bỏ bước nào thì nói rõ.
+
+## Tiết kiệm token
+
+- Mỗi việc một phiên; xong thì `/clear`.
+- File lớn: đọc đúng đoạn (offset/limit). Không đọc lại file vừa sửa.
+- Chỉ dùng model và tính năng trong gói Pro. Hạn chế mở subagent.

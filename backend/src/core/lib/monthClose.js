@@ -13,6 +13,7 @@
 
 const { vnToday } = require('./dates');
 const { getAppSettings } = require('./settings');
+const { userName } = require('../requestContext');
 
 /** Lỗi ngoài khoảng ngày mở chốt → controller trả 400. */
 class CloseWindowError extends Error {
@@ -87,7 +88,7 @@ async function ensurePeriod(client, user, now = new Date()) {
      VALUES ($1::date, $2, $3)
      ON CONFLICT (period_month) DO UPDATE SET updated_at = now()
      RETURNING id, period_month::text AS period_month`,
-    [month, user?.id || null, user?.name || null])).rows[0];
+    [month, user?.id || null, userName(user)])).rows[0];
   return row;
 }
 
@@ -102,25 +103,82 @@ async function upsertReview(client, { periodId, productionOrderId, decision, rea
            decided_by = EXCLUDED.decided_by, decided_by_name = EXCLUDED.decided_by_name, decided_at = now()
      RETURNING id, decision, reason, decided_by_name, decided_at`,
     [periodId, productionOrderId, decision, reason, JSON.stringify(snapshot || {}),
-      user?.id || null, user?.name || null])).rows[0];
+      user?.id || null, userName(user)])).rows[0];
 }
 
 /**
  * Xoá kết quả duyệt của lệnh trong đợt THÁNG HIỆN TẠI (→ về "chưa xử lý", tính lại vào N).
  * Đợt các tháng cũ giữ nguyên làm lịch sử.
- * @returns {Promise<number>} số dòng đã xoá
+ * Q3/S1-22: trả về CẢ dòng đã xoá để `reopen` chụp vào nhật ký TRƯỚC khi nó mất hẳn.
+ * @returns {Promise<{count: number, rows: object[]}>}
  */
 async function deleteReviewCurrentMonth(client, productionOrderId, now = new Date()) {
   const r = await client.query(
     `DELETE FROM production_closing_reviews r USING production_closing_periods p
-      WHERE r.period_id = p.id AND p.period_month = $1::date AND r.production_order_id = $2`,
+      WHERE r.period_id = p.id AND p.period_month = $1::date AND r.production_order_id = $2
+      RETURNING r.id, r.period_id, r.decision, r.reason, r.snapshot,
+                r.decided_by, r.decided_by_name, r.decided_at`,
     [currentPeriodMonth(now), productionOrderId]);
-  return r.rowCount;
+  return { count: r.rowCount, rows: r.rows };
+}
+
+/**
+ * Q3 / S1-22 — Ghi 1 dòng NHẬT KÝ đóng / hủy đóng lệnh. CHỈ GHI THÊM: không UPDATE, không DELETE.
+ *
+ * Vì sao cần: hủy đóng đưa 5 cột cờ trên `production_orders` về NULL và xoá dòng duyệt, nên lệnh
+ * bị đóng rồi hủy KHÔNG còn dấu vết nào — mà việc đó làm ĐỔI SỐ báo cáo sản lượng tháng đã chốt.
+ *
+ * Luôn gọi bằng CHÍNH `client` của transaction đóng/hủy: việc thành công thì chắc chắn có vết,
+ * rollback thì không để lại vết rác. Một định nghĩa cho một quy tắc (luật 10) — mọi chỗ ghi nhật
+ * ký đóng lệnh đi qua hàm này.
+ *
+ * @param {'dong'|'huy_dong'} action
+ */
+async function logClosing(client, {
+  productionOrderId, orderCode = null, action, closeReason = null, closeNote = null,
+  statusBefore = null, statusAfter = null, closedAtBefore = null, closedByNameBefore = null,
+  affectedMonth = null, reviewSnapshot = {}, user = null,
+}) {
+  return (await client.query(
+    `INSERT INTO production_closing_logs
+       (production_order_id, order_code, action, close_reason, close_note, status_before, status_after,
+        closed_at_before, closed_by_name_before, affected_month, review_snapshot,
+        created_by, created_by_name)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13)
+     RETURNING id, created_at`,
+    [productionOrderId, orderCode, action, closeReason, closeNote, statusBefore, statusAfter,
+      closedAtBefore, closedByNameBefore, affectedMonth, JSON.stringify(reviewSnapshot || {}),
+      user?.id || null, userName(user)])).rows[0];
+}
+
+/**
+ * Ghi 1 dòng nhật ký đóng / "hủy hoàn thành" ĐƠN HÀNG vào sales_order_close_log.
+ * Chốt 2026-12-05 (D9). Đặt cạnh logClosing() vì CÙNG một quy tắc ghi (luật 10): chỉ-ghi-thêm,
+ * ghi bằng CHÍNH client của transaction đóng/hủy → việc thành công thì chắc có vết, rollback thì
+ * không để lại vết rác. Hai bảng vẫn riêng (xem plan §2: đơn hàng có unshipped_snapshot, lệnh sản
+ * xuất có review_snapshot; bảng đơn đã có dữ liệu thật trên PRD, gộp là chuyển dữ liệu vô ích).
+ * closedAtBefore / closedByNameBefore: chỉ dòng 'reopen' có — chụp TRƯỚC khi UPDATE đưa 2 cột đó
+ * trên sales_orders về NULL. Không có affected_month: hủy hoàn thành đơn không đổi số báo cáo nào.
+ */
+async function logSalesOrderClosing(client, {
+  salesOrderId, action, closeReason = null, note = null,
+  statusBefore = null, statusAfter = null, closedAtBefore = null, closedByNameBefore = null,
+  unshippedSnapshot = [], user = null,
+}) {
+  return (await client.query(
+    `INSERT INTO sales_order_close_log
+       (sales_order_id, action, close_reason, note, status_before, status_after,
+        closed_at_before, closed_by_name_before, unshipped_snapshot, acted_by, acted_by_name)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
+     RETURNING id, acted_at`,
+    [salesOrderId, action, closeReason, note, statusBefore, statusAfter,
+      closedAtBefore, closedByNameBefore, JSON.stringify(unshippedSnapshot || []),
+      user?.id || null, userName(user)])).rows[0];
 }
 
 module.exports = {
   closeWindow, closeWindowOpen, assertCloseWindow, closeWindowErrorResponse, CloseWindowError,
-  currentPeriodMonth, ensurePeriod, upsertReview, deleteReviewCurrentMonth,
+  currentPeriodMonth, ensurePeriod, upsertReview, deleteReviewCurrentMonth, logClosing, logSalesOrderClosing,
   // Bí danh cho Đội C (brief của C đặt tên hàm hỏi-không-ném là isCloseWindowOpen) — CÙNG một hàm.
   isCloseWindowOpen: closeWindowOpen,
 };

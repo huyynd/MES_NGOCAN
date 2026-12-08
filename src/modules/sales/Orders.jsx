@@ -10,7 +10,7 @@ import { PageHeader, ListHeader, Section, usePager, DataTable, UnitSelect, DateI
 import { SPEC_NAMES, specShort } from "../../specs.js";
 import { SpecFields } from "../../SpecFields.jsx";
 import * as XLSX from "xlsx";
-import { CloseDialog, ClosedBadge, runReopen } from "../production/closing.jsx";
+import { CloseDialog, ClosedBadge, runReopen, SalesOrderCloseLogButton } from "../production/closing.jsx";
 
 const ordersApi = resource("sales-orders");
 const STATUSES = [
@@ -420,6 +420,7 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
             <button type="button" onClick={() => setCloseDlg(true)} className="btn-ghost"><Lock size={16} aria-hidden="true" /> Đóng</button>
           ))}
           {closedManually && closeInfo?.can_close_period && <button type="button" onClick={doReopenOrder} className="btn-ghost"><RotateCcw size={16} aria-hidden="true" /> Hủy hoàn thành</button>}
+          {closeInfo?.can_close_period && editId && <SalesOrderCloseLogButton orderId={editId} orderCode={recCode} />}
           {can("orders", "edit") && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
           {can("orders", "delete") && ["Mới", "Đã hủy"].includes(f.status) && <button onClick={del} className="btn-ghost" style={{ color: "#e11d48" }}><Trash2 size={16} /> Xóa</button>}
         </>) : (<>

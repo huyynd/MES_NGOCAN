@@ -7,7 +7,7 @@ import { DEFAULT_STAGES, stageFactory, machinesForStage } from "../../production
 import { usePerm } from "../../perm.jsx";
 import { inputCls, fmt, fmtDate, statusClass, toast, todayYmd } from "../../ui.js";
 import { PageHeader, Section, ListHeader, DataTable, UnitSelect, SearchSelect, DialogBehavior, confirmClose, useRemembered, DateInput, LoadError } from "../../components.jsx";
-import { useCloseWindow, CloseDialog, PeriodHistoryButton, ClosedBadge, runReopen, closeReasonLabel, monthVi, vnDate } from "./closing.jsx";
+import { useCloseWindow, CloseDialog, PeriodHistoryButton, ClosingLogButton, ClosedBadge, runReopen, closeReasonLabel, monthVi, vnDate } from "./closing.jsx";
 import { PackageCheck, CheckCircle2, Lock, RotateCcw, AlertTriangle, Flag } from "lucide-react";
 import Qr from "../../Qr.jsx";
 import { SpecFields } from "../../SpecFields.jsx";
@@ -684,6 +684,7 @@ function ProductionForm({ lookups, editId, copyId, onBack, onSaved, onOpenSalesO
           {closedManually && <ClosedBadge reason={meta.close_reason} note={meta.close_note} byName={meta.closed_by_name} at={meta.closed_at} />}
           {canShowClose && <button type="button" onClick={() => setCloseDlg(true)} className="btn-ghost"><Lock size={16} aria-hidden="true" /> Đóng</button>}
           {closedManually && mayClose && <button type="button" onClick={doReopen} className="btn-ghost"><RotateCcw size={16} aria-hidden="true" /> Hủy hoàn thành</button>}
+          {mayClose && <ClosingLogButton orderId={editId} orderCode={meta?.order_code} />}
           {can("production", "edit") && !locked && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
           {can("production", "delete") && ["Chờ duyệt", "Đã hủy"].includes(f.status) && <button onClick={del} className="btn-ghost" style={{ color: "#e11d48" }}><Trash2 size={16} /> Xóa</button>}
         </>) : (<>

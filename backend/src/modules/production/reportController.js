@@ -431,7 +431,26 @@ async function employeeRows({ fromDate, toDate, stage, shift, team, orderCode } 
     return rows;
 }
 
+/**
+ * Q8 / S1-25 (chốt 2026-12-05 — xem D11): cổng quyền cho HAI báo cáo nhân viên.
+ * Chốt ở ĐÂY chứ không ở route, vì điều kiện có nhánh: ngoài quyền "Hiệu suất nhân viên" /
+ * "Báo cáo giám đốc", tài khoản gắn công nhân (linked_worker) cũng phải đi qua được để TỰ XEM
+ * MÌNH — route không biết chuyện đó. Việc giới hạn "chỉ thấy của mình" nằm ngay dưới, trong
+ * chính hai hàm này (lọc ở employees, chặn tên khác ở employeeTasks).
+ * Trả true nghĩa là ĐÃ trả lời 403, hàm gọi phải dừng.
+ */
+const denyEmployeeReport = (req, res) => {
+  const u = req.user;
+  if (!u) { res.status(401).json({ message: 'Chưa xác thực' }); return true; }
+  if (u.is_admin) return false;
+  if (hasAppPerm(req, 'rep_employee', 'view') || hasAppPerm(req, 'rep_director', 'view')) return false;
+  if (u.linked_worker) return false;   // nhân viên xưởng: cho qua cổng, nhưng chỉ thấy của mình
+  res.status(403).json({ message: 'Bạn không có quyền thực hiện thao tác này' });
+  return true;
+};
+
 exports.employees = async (req, res) => {
+  if (denyEmployeeReport(req, res)) return;
   try {
     let rows = await employeeRows({ ...req.query, ...periodOf(req.query) });
     // Tài khoản gắn với 1 công nhân (linked_worker) mà không được cấp xem "Hiệu suất nhân viên" / "Báo cáo giám đốc"
@@ -448,6 +467,7 @@ exports.employees = async (req, res) => {
 
 // GET /reports/employees/:worker/tasks — chi tiết lệnh + phân tích theo ngày & công đoạn
 exports.employeeTasks = async (req, res) => {
+  if (denyEmployeeReport(req, res)) return;   // Q8 / S1-25 — xem D11
   try {
     const worker = req.params.worker;
     
@@ -566,7 +586,7 @@ exports.employeeTasks = async (req, res) => {
 
 // Quy\u1ec1n xem ti\u1ec1n (doanh thu/c\u00f4ng n\u1ee3) \u2014 helper d\u00f9ng chung
 const { canViewAmounts, moneyNoteFilter } = require('../../core/lib/money');
-const { receivableTotals, debtAgeSql } = require('../../core/lib/receivables');
+const { receivableTotals } = require('../../core/lib/receivables');
 
 // GET /reports/director?period=week|month \u2014 B\u00e1o c\u00e1o t\u1ed5ng h\u1ee3p cho gi\u00e1m \u0111\u1ed1c (3 kh\u1ed1i)
 exports.director = async (req, res) => {
@@ -584,7 +604,7 @@ exports.director = async (req, res) => {
     const debt = await receivableTotals(db);
     const badDays = debt.settings.bad_days;
 
-    const [salesQ, moneyQ, poQ, scrapQ, shortQ, lowQ, empRows, agQ, custQ, salesListQ, deliveriesListQ] = await Promise.all([
+    const [salesQ, moneyQ, poQ, scrapQ, shortQ, lowQ, empRows, salesListQ, deliveriesListQ, cutExQ] = await Promise.all([
       // Kh\u1ed1i 1: \u0111\u01a1n h\u00e0ng trong k\u1ef3 + gi\u00e1 tr\u1ecb + \u0111\u00e3 giao / ch\u01b0a giao (theo \u0111\u01a1n)
       db.query(`
         WITH ord AS (
@@ -665,39 +685,10 @@ exports.director = async (req, res) => {
         ORDER BY COALESCE(oh.qty,0) / lim.min_qty ASC`),
       // Kh\u1ed1i 3: hi\u1ec7u su\u1ea5t t\u1eebng nh\u00e2n vi\u00ean \u2014 D\u00d9NG CHUNG v\u1edbi m\u00e0n Hi\u1ec7u su\u1ea5t nh\u00e2n vi\u00ean (employeeRows), c\u00f9ng k\u1ef3
       employeeRows({ fromDate: f, toDate: t }),
-      // Công nợ phải thu (as-of-now, loại Bản nháp/Đã hủy) — tổng + quá hạn + tuổi nợ
-      db.query(`
-        WITH openn AS (
-          SELECT dn.customer_id, (dn.total_amount - dn.paid_amount) AS due, ${debtAgeSql('dn')} AS age
-          FROM delivery_notes dn
-          WHERE ${moneyNoteFilter('dn')}
-            AND (dn.total_amount - dn.paid_amount) > 0
-        )
-        SELECT COALESCE(SUM(due),0)::numeric AS total_debt,
-               COUNT(DISTINCT customer_id)::int AS customer_count,
-               COALESCE(SUM(due) FILTER (WHERE age>$1),0)::numeric AS overdue_amount,
-               COALESCE(SUM(due) FILTER (WHERE age<=$1),0)::numeric AS intime_amount,
-               COUNT(*) FILTER (WHERE age>$1)::int AS overdue_count,
-               COALESCE(SUM(due) FILTER (WHERE age<=30),0)::numeric AS b_m1,
-               COALESCE(SUM(due) FILTER (WHERE age>30 AND age<=60),0)::numeric AS b_m2,
-               COALESCE(SUM(due) FILTER (WHERE age>60 AND age<=180),0)::numeric AS b_m3_6,
-               COALESCE(SUM(due) FILTER (WHERE age>180),0)::numeric AS b_gt6
-        FROM openn`, [badDays]),
-      // Công nợ theo khách hàng (tuổi nợ) — top 8
-      db.query(`
-        WITH openn AS (
-          SELECT dn.customer_id, c.name AS customer_name, (dn.total_amount - dn.paid_amount) AS due, ${debtAgeSql('dn')} AS age
-          FROM delivery_notes dn LEFT JOIN customers c ON c.id=dn.customer_id
-          WHERE ${moneyNoteFilter('dn')}
-            AND (dn.total_amount - dn.paid_amount) > 0
-        )
-        SELECT COALESCE(MAX(customer_name),'(không rõ)') AS name,
-               COALESCE(SUM(due),0)::numeric AS debt,
-               COALESCE(SUM(due) FILTER (WHERE age<=30),0)::numeric AS b_m1,
-               COALESCE(SUM(due) FILTER (WHERE age>30 AND age<=60),0)::numeric AS b_m2,
-               COALESCE(SUM(due) FILTER (WHERE age>60 AND age<=180),0)::numeric AS b_m3_6,
-               COALESCE(SUM(due) FILTER (WHERE age>180),0)::numeric AS b_gt6
-        FROM openn GROUP BY customer_id ORDER BY debt DESC LIMIT 8`), // theo khách (không gộp nhầm 2 khách trùng tên)
+      // Q11 — Công nợ: KHÔNG tự viết SQL ở đây nữa. Mọi số công nợ (tổng, quá hạn, tuổi nợ, theo khách)
+      // lấy từ receivableTotals() đã gọi ở trên, nên LUÔN khớp Dashboard và Báo cáo công nợ và
+      // LUÔN gồm nợ đầu kỳ. Trước đây hai câu SQL riêng ở chỗ này chỉ đọc delivery_notes nên thiếu
+      // nợ đầu kỳ → cùng một màn mà ô "Phải thu" có, ô "Tổng công nợ" lại không (vi phạm luật 10).
       // Danh sách đơn hàng trong kỳ
       db.query(`
         SELECT so.id, so.order_code, so.order_date, c.name AS customer_name,
@@ -721,6 +712,18 @@ exports.director = async (req, res) => {
         WHERE ${moneyNoteFilter('dn')} AND dn.delivery_date BETWEEN $1 AND $2
         ORDER BY dn.delivery_date DESC
       `, [f, t]),
+      // Q4 / S1-24 — Ngoại lệ CẮT THIẾU CUỘN trong kỳ. Mỗi dòng là một lần nhập bao bì nhiều hơn
+      // số cuộn thực có ở kho BTP: phần thiếu thành thành phẩm mà không có cuộn nào bị trừ, nên
+      // tồn kho và giá thành lệch đúng bằng số đó. Hiện ở đây để chủ dự án thấy ngay, không phải
+      // mở CSDL ra tra. 5 lần gần nhất + tổng trong kỳ.
+      db.query(`
+        SELECT e.created_at, e.shortage_qty, e.required_qty, e.available_qty, e.unit,
+               e.created_by_name, po.order_code, p.product_code AS roll_code, p.product_name AS roll_name
+        FROM production_cut_exceptions e
+        JOIN production_orders po ON po.id = e.production_order_id
+        LEFT JOIN products p ON p.id = e.roll_product_id
+        WHERE e.created_at::date BETWEEN $1 AND $2
+        ORDER BY e.created_at DESC`, [f, t]),
     ]);
 
     const s = salesQ.rows[0], m = moneyQ.rows[0];
@@ -807,6 +810,18 @@ exports.director = async (req, res) => {
           shortages: shortQ.rows.map((r) => ({ code: r.code, name: r.name, unit: r.unit, need: r1(r.need),
             on_hand: r1(r.on_hand), short: r1(r.short), po_count: r.po_count })),
           low_stock: low,
+          // Q4 — Cắt thiếu cuộn: số lần + tổng kg thiếu trong kỳ, kèm 5 lần gần nhất.
+          // count = 0 thì web không hiện gì (chuyện bình thường, không cần làm nhiễu báo cáo).
+          cut_shortage: {
+            count: cutExQ.rows.length,
+            total_shortage: r3(cutExQ.rows.reduce((n2, r) => n2 + Number(r.shortage_qty || 0), 0)),
+            recent: cutExQ.rows.slice(0, 5).map((r) => ({
+              at: r.created_at, order_code: r.order_code,
+              roll: r.roll_code ? `${r.roll_code} — ${r.roll_name}` : null,
+              required: r3(r.required_qty), available: r3(r.available_qty),
+              shortage: r3(r.shortage_qty), unit: r.unit, by: r.created_by_name,
+            })),
+          },
           // Trường cũ — giữ cho app mobile (MES_Mobile) đang đọc
           request_count: list.length, // nghĩa cũ: MỌI LSX tạo trong kỳ, GỒM cả lệnh hủy (web dùng orders.total)
           low_materials: low.map((x) => ({ name: x.name, on_hand: Math.round(x.on_hand), unit: x.unit || 'KG' })),
@@ -829,19 +844,19 @@ exports.director = async (req, res) => {
       },
       // Công nợ phải thu (as-of-now) — cho tab Kinh doanh; chỉ trả khi có quyền xem tiền
       receivables: showAmt ? (() => {
-        const a = agQ.rows[0];
         return {
           overdue_days: badDays,
-          total_debt: num(a.total_debt),
-          // Phải thu / đã thu / trả trước: từ receivableTotals — cùng số với Dashboard & Báo cáo công nợ.
+          // TẤT CẢ từ receivableTotals — cùng số với Dashboard & Báo cáo công nợ, đã gồm nợ đầu kỳ.
           // Đã thu GỒM tiền trả trước chưa trừ vào phiếu giao.
+          total_debt: num(debt.debt),
           billed_total: num(debt.billed),
           collected_total: num(debt.paid),
           credit_total: num(debt.credit),
-          customer_count: a.customer_count,
-          overdue_amount: num(a.overdue_amount),
-          intime_amount: num(a.intime_amount),
-          overdue_count: a.overdue_count,
+          customer_count: debt.customer_count,
+          overdue_amount: num(debt.overdue),
+          // Trong hạn = còn nợ − quá hạn (không tính lại từ đầu → không có cách nào lệch nhau).
+          intime_amount: num(debt.debt - debt.overdue),
+          overdue_count: debt.overdue_count,
           // Top khách NỢ XẤU (có tiền quá hạn), nhiều tiền quá hạn nhất trước — cùng nguồn với Báo cáo công nợ
           ...(() => {
             const bad = debt.rows.filter((x) => x.is_bad)
@@ -855,12 +870,21 @@ exports.director = async (req, res) => {
               })),
             };
           })(),
-          // Tuổi nợ (từ ngày giao): ≤1 tháng (0–30) · 1–2 tháng (31–60) · 2–6 tháng (61–180) · trên 6 tháng (>180)
-          buckets: { m1: num(a.b_m1), m2: num(a.b_m2), m3_6: num(a.b_m3_6), gt6: num(a.b_gt6) },
-          by_customer: custQ.rows.map((r) => ({
-            name: r.name, debt: num(r.debt),
-            m1: num(r.b_m1), m2: num(r.b_m2), m3_6: num(r.b_m3_6), gt6: num(r.b_gt6),
-          })),
+          // Tuổi nợ: ≤1 tháng (0–30) · 1–2 tháng (31–60) · 2–6 tháng (61–180) · trên 6 tháng (>180).
+          // Tính từ ngày giao với phiếu giao, từ cutoff_date với nợ đầu kỳ. Σ 4 khoảng = total_debt.
+          buckets: {
+            m1: num(debt.buckets.m1), m2: num(debt.buckets.m2),
+            m3_6: num(debt.buckets.m3_6), gt6: num(debt.buckets.gt6),
+          },
+          // Top 8 khách nợ nhiều nhất — cùng nguồn, nên khách chỉ có nợ đầu kỳ cũng hiện ra.
+          by_customer: debt.rows
+            .filter((r) => r.debt > 0)
+            .sort((x, y) => y.debt - x.debt)
+            .slice(0, 8)
+            .map((r) => ({
+              name: r.customer_name || '(không rõ)', debt: num(r.debt),
+              m1: num(r.b_m1), m2: num(r.b_m2), m3_6: num(r.b_m3_6), gt6: num(r.b_gt6),
+            })),
         };
       })() : null,
     });
@@ -880,8 +904,11 @@ exports.output = async (req, res) => {
   try {
     const { from, to, product = '', team = '', status = '' } = req.query;
     if (!isYmd(from) || !isYmd(to) || from > to) return res.status(400).json({ message: 'Khoảng ngày không hợp lệ' });
-    const scopeSql = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team' });
-    const period = await periodOutput(db, from, to, { scopeSql });
+    // S1-20: mảng tham số bắt đầu bằng [from, to] (đúng $1, $2 của periodOutput), getDataScope
+    // push giá trị phạm vi vào $3 và trả đúng $n.
+    const scopeParams = [from, to];
+    const scopeSql = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team', params: scopeParams });
+    const period = await periodOutput(db, from, to, { scopeSql, scopeParams });
     const byId = new Map(period.orders.map((o) => [o.id, o]));
     const { rows } = byId.size
       ? await db.query(`${SELECT_JOIN} WHERE po.id = ANY($1::uuid[]) ORDER BY po.created_at DESC`, [[...byId.keys()]])

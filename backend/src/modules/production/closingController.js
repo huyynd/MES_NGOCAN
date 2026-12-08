@@ -11,6 +11,7 @@
 
 const db = require('../../core/db');
 const { hasAppPerm } = require('../../core/requireAuth');
+const { userName } = require('../../core/requestContext');
 const { getDataScope } = require('../../core/dataScope');
 const { getAppSettings } = require('../../core/lib/settings');
 const { moneyNoteFilter } = require('../../core/lib/money');
@@ -21,7 +22,7 @@ const { stockErrorResponse } = require('../../core/lib/stock');
 const { orderSources, remaining, postReturn, syncPendingSlip } = require('../../core/lib/materialReturns');
 const {
   assertCloseWindow, closeWindowOpen, closeWindowErrorResponse,
-  currentPeriodMonth, ensurePeriod, upsertReview, deleteReviewCurrentMonth,
+  currentPeriodMonth, ensurePeriod, upsertReview, deleteReviewCurrentMonth, logClosing,
 } = require('../../core/lib/monthClose');
 const {
   EPS, RUN_TASK_STATUSES, computeConsumption, getIssuedState, producedQtyLastStage, canComplete,
@@ -64,7 +65,10 @@ exports.listOrders = async (req, res) => {
     if (status)      { where.push(`po.status = $${i++}`); params.push(status); }
     if (customer_id) { where.push(`po.customer_id = $${i++}`); params.push(customer_id); }
     if (q)           { where.push(`(po.order_code ILIKE $${i} OR p.product_name ILIKE $${i})`); params.push(`%${q}%`); i++; }
-    where.push(`(${getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team' })})`);
+    // S1-20: getDataScope PUSH thẳng vào params, nên phải đồng bộ lại biến đếm i ngay sau đó —
+    // nếu không, mọi $n đánh sau đây sẽ lệch một bậc (đúng loại lỗi đã mắc ở D7).
+    where.push(`(${getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team', params })})`);
+    i = params.length + 1;
 
     const periodMonth = currentPeriodMonth();
     const pmIdx = i++; params.push(periodMonth);
@@ -122,13 +126,15 @@ exports.listOrders = async (req, res) => {
          ${reviewJoin} WHERE ${sqlWhere}`, params)).rows[0].n);
 
     // N = số lệnh trong phạm vi CHƯA có kết quả duyệt ở đợt tháng hiện tại (không chịu ảnh hưởng của bộ lọc đang chọn)
+    // S1-20: params phải là biến (không inline) để getDataScope push giá trị phạm vi vào $3.
+    const nParams = [OPEN_PO_STATUSES, periodMonth];
+    const nScope = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team', params: nParams });
     const N = Number((await db.query(`
       SELECT COUNT(*)::int AS n FROM production_orders po
         LEFT JOIN production_closing_periods pcp ON pcp.period_month = $2::date
         LEFT JOIN production_closing_reviews r ON r.period_id = pcp.id AND r.production_order_id = po.id
        WHERE po.is_deleted = FALSE AND po.status <> ALL($1::text[]) AND r.id IS NULL
-         AND (${getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team' })})`,
-      [OPEN_PO_STATUSES, periodMonth])).rows[0].n);
+         AND (${nScope})`, nParams)).rows[0].n);
 
     // NVL còn phải trả: canComplete (cùng định nghĩa "Kết thúc lệnh" / màn chi tiết) — chỉ lệnh luồng mới có
     const data = [];
@@ -247,13 +253,15 @@ exports.window = async (req, res) => {
   try {
     const win = await closeWindowOpen(db);
     const periodMonth = currentPeriodMonth();
+    // S1-20: params phải là biến (không inline) để getDataScope push giá trị phạm vi vào $3.
+    const wParams = [OPEN_PO_STATUSES, periodMonth];
+    const wScope = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team', params: wParams });
     const N = Number((await db.query(`
       SELECT COUNT(*)::int AS n FROM production_orders po
         LEFT JOIN production_closing_periods pcp ON pcp.period_month = $2::date
         LEFT JOIN production_closing_reviews r ON r.period_id = pcp.id AND r.production_order_id = po.id
        WHERE po.is_deleted = FALSE AND po.status <> ALL($1::text[]) AND r.id IS NULL
-         AND (${getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team' })})`,
-      [OPEN_PO_STATUSES, periodMonth])).rows[0].n);
+         AND (${wScope})`, wParams)).rows[0].n);
     res.json({ window: win, N, period_month: periodMonth });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy khoảng ngày chốt' }); }
 };
@@ -491,24 +499,32 @@ exports.close = async (req, res) => {
           l.loss_qty > EPS ? lossReason : (lossReason || 'Trả nhiều hơn số đề xuất'),
           threshold, l.requires_approval,
           l.requires_approval ? (req.user?.id || null) : null,
-          l.requires_approval ? (req.user?.name || null) : null,
+          l.requires_approval ? userName(req.user) : null,
           l.requires_approval ? new Date() : null,
-          req.user?.id || null, req.user?.name || null]);
+          req.user?.id || null, userName(req.user)]);
     }
     // 5 cột cờ đóng ghi ĐỦ một lần (DB không có CHECK closed_at ⇔ close_reason — ghi chú Đội A)
     await client.query(`
       UPDATE production_orders
          SET status = 'Hoàn thành', close_reason = $2, close_note = $3,
              closed_by = $4, closed_by_name = $5, closed_at = now()
-       WHERE id = $1`, [poId, closeReason, closeNote, req.user?.id || null, req.user?.name || null]);
+       WHERE id = $1`,
+      [poId, closeReason, closeNote, req.user?.id || null, userName(req.user)]);
     // Dùng lại recomputeOrder để đồng bộ posted_qty + ngày dòng đơn + trạng thái ĐƠN; guard close_reason
     // giữ nguyên trạng thái lệnh "Hoàn thành" vừa ghi. KHÔNG tự đổi trạng thái đơn ngoài hàm này (quyết định 15).
     await production._recomputeOrder(client, poId);
     // Tự ghi kết quả duyệt "Đóng" + lý do vào đợt tháng hiện tại (người dùng không nhập hai lần — R3)
     const period = await ensurePeriod(client, req.user);
-    await upsertReview(client, {
+    const review = await upsertReview(client, {
       periodId: period.id, productionOrderId: poId, decision: 'dong',
       reason: closeNote || reasonLabel(closeReason), snapshot: await orderSnapshot(client, poId), user: req.user,
+    });
+    // Q3 / S1-22 — NHẬT KÝ: ghi lần đóng này. Cùng transaction nên không bao giờ lệch với việc đóng.
+    const statusAfter = (await client.query(`SELECT status FROM production_orders WHERE id = $1`, [poId])).rows[0]?.status || null;
+    await logClosing(client, {
+      productionOrderId: poId, orderCode: po.order_code, action: 'dong',
+      closeReason, closeNote, statusBefore: po.status, statusAfter,
+      affectedMonth: currentPeriodMonth().slice(0, 7), reviewSnapshot: review || {}, user: req.user,
     });
     await client.query('COMMIT');
     res.json({
@@ -524,6 +540,31 @@ exports.close = async (req, res) => {
     if (stockErrorResponse(res, err)) return;
     res.status(400).json({ message: clientMessage(err, 'Lỗi khi đóng lệnh') });
   } finally { client.release(); }
+};
+
+/**
+ * GET /api/production-orders/:id/closing-log — Q3 / S1-22.
+ * Nhật ký đóng / hủy đóng của một lệnh, MỚI NHẤT TRƯỚC. Chỉ đọc; không có đường sửa hay xoá.
+ * Cùng cổng quyền close_period với mọi API chốt lệnh, KHÔNG chặn theo khoảng ngày (xem lịch sử
+ * thì lúc nào cũng xem được, như "Hủy hoàn thành").
+ */
+exports.closingLog = async (req, res) => {
+  if (denyNoPerm(req, res)) return;
+  const poId = req.params.id;
+  if (!UUID_RE.test(String(poId || ''))) return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' });
+  try {
+    const { rows } = await db.query(`
+      SELECT id, action, order_code, close_reason, close_note, status_before, status_after,
+             closed_at_before, closed_by_name_before, affected_month, review_snapshot,
+             created_by_name, created_at
+        FROM production_closing_logs
+       WHERE production_order_id = $1
+       ORDER BY created_at DESC, id DESC`, [poId]);
+    res.json({ data: rows.map((r) => ({ ...r, reason_label: r.close_reason ? reasonLabel(r.close_reason) : null })) });
+  } catch (err) {
+    console.error('[closingLog]', err);
+    res.status(500).json({ message: 'Lỗi khi đọc nhật ký đóng lệnh' });
+  }
 };
 
 const REASON_LABELS = { du_dung_sai: 'Dư dung sai', khach_khong_lay: 'Khách không lấy', khac: 'Khác' };
@@ -543,7 +584,7 @@ exports.reopen = async (req, res) => {
     const bail = async (code, body) => { await client.query('ROLLBACK'); return res.status(code).json(body); };
     await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [poId]);
     const po = (await client.query(
-      `SELECT id, order_code, status, close_reason, closed_at, sales_order_id
+      `SELECT id, order_code, status, close_reason, close_note, closed_by_name, closed_at, sales_order_id
          FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) return bail(404, { message: 'Không tìm thấy lệnh sản xuất' });
     if (po.close_reason == null) {
@@ -562,8 +603,21 @@ exports.reopen = async (req, res) => {
     // Giữ nguyên sản lượng đã làm (không chạm production_tasks). close_reason đã NULL nên guard mở ra:
     // lệnh đủ SL + hết NVL sẽ TỰ "Hoàn thành" lại — hành vi đã chốt ở R5.
     await production._recomputeOrder(client, poId, { reopen: true });
-    const removed = await deleteReviewCurrentMonth(client, poId);
+    const del = await deleteReviewCurrentMonth(client, poId);
+    const removed = del.count;
     const after = (await client.query(`SELECT status FROM production_orders WHERE id = $1`, [poId])).rows[0]?.status;
+    // Q3 / S1-22 — NHẬT KÝ: 5 cột cờ vừa về NULL và dòng duyệt vừa bị xoá, nên đây là chỗ DUY NHẤT
+    // còn giữ được "ai đã đóng, lúc nào, lý do gì". `del.rows[0]` là bản lưu dòng duyệt trước khi mất.
+    await logClosing(client, {
+      productionOrderId: poId, orderCode: po.order_code, action: 'huy_dong',
+      closeReason: po.close_reason, closeNote: po.close_note || null,
+      statusBefore: po.status, statusAfter: after || null,
+      closedAtBefore: closedAt || null, closedByNameBefore: po.closed_by_name || null,
+      // Tháng bị ảnh hưởng = tháng của lần ĐÓNG bị hủy (đó là tháng có số báo cáo bị đổi),
+      // đúng cái mà cảnh báo other_month đang nói với người dùng.
+      affectedMonth: closedAt ? monthOfVn(closedAt) : currentPeriodMonth().slice(0, 7),
+      reviewSnapshot: del.rows[0] || {}, user: req.user,
+    });
     await client.query('COMMIT');
 
     const curMonth = currentPeriodMonth().slice(0, 7);

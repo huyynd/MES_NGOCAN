@@ -15,7 +15,10 @@ const COLORS = ['#10b981', '#ef4444', '#f59e0b', '#3b82f6'];
 export default function ReportsModule() {
   const [tab, setTab] = useState('kpi'); // kpi, detailed, machines
   const { can, isAdmin } = usePerm();
-  if (!isAdmin && !can('reports', 'view')) return (
+  // Q8 / S1-25 (chốt 2026-12-05 — xem D11): khớp đúng cổng quyền của backend cho 3 báo cáo
+  // KPI / chi tiết / máy — reports.view HOẶC rep_director.view. Trước đây màn chỉ nhận
+  // reports.view, nên người chỉ có "Báo cáo giám đốc" bị màn chặn dù API cho qua.
+  if (!isAdmin && !can('reports', 'view') && !can('rep_director', 'view')) return (
     <div className="flex items-center justify-center h-64 text-slate-400 text-sm">Bạn không có quyền xem môđun này.</div>
   );
   

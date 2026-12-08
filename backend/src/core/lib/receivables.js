@@ -152,6 +152,12 @@ async function customerDebts(conn, customerId = null) {
                FILTER (WHERE ${debtAgeSql('d')} > $2) AS overdue_debt,
              COUNT(*) FILTER (WHERE d.total_amount - d.paid_amount > ${EPS}) AS open_count,
              MAX(${debtAgeSql('d')}) FILTER (WHERE d.total_amount - d.paid_amount > ${EPS}) AS oldest_days,
+             -- TUỔI NỢ theo 4 khoảng, dùng chung cho mọi màn (Q11): ≤1 tháng · 1–2 tháng · 2–6 tháng · trên 6 tháng.
+             -- 4 khoảng phủ kín mọi giá trị tuổi nên Σ 4 khoảng = debt, không hụt đồng nào.
+             SUM(GREATEST(d.total_amount - d.paid_amount, 0)) FILTER (WHERE ${debtAgeSql('d')} <= 30) AS b_m1,
+             SUM(GREATEST(d.total_amount - d.paid_amount, 0)) FILTER (WHERE ${debtAgeSql('d')} > 30 AND ${debtAgeSql('d')} <= 60) AS b_m2,
+             SUM(GREATEST(d.total_amount - d.paid_amount, 0)) FILTER (WHERE ${debtAgeSql('d')} > 60 AND ${debtAgeSql('d')} <= 180) AS b_m3_6,
+             SUM(GREATEST(d.total_amount - d.paid_amount, 0)) FILTER (WHERE ${debtAgeSql('d')} > 180) AS b_gt6,
              MAX(d.delivery_date) AS last_delivery
       FROM delivery_notes d
       WHERE d.is_deleted = FALSE AND d.status = ANY($1::text[])
@@ -190,6 +196,12 @@ async function customerDebts(conn, customerId = null) {
            (COALESCE(n.open_count, 0) + CASE WHEN o.due > ${EPS} THEN 1 ELSE 0 END)::int AS open_count,
            GREATEST(COALESCE(n.oldest_days, 0), CASE WHEN o.due > ${EPS} THEN o.age ELSE 0 END)::int AS oldest_days,
            COALESCE(r.receipt_count, 0)::int AS receipt_count,
+           -- Nợ đầu kỳ rơi vào khoảng tuổi theo TUỔI CỦA CHÍNH NÓ (o.age = CURRENT_DATE - cutoff_date),
+           -- đúng tuổi đang dùng để xếp nó quá hạn hay chưa ở cột overdue_debt phía trên.
+           COALESCE(n.b_m1, 0)   + CASE WHEN o.due > ${EPS} AND o.age <= 30 THEN o.due ELSE 0 END AS b_m1,
+           COALESCE(n.b_m2, 0)   + CASE WHEN o.due > ${EPS} AND o.age > 30 AND o.age <= 60 THEN o.due ELSE 0 END AS b_m2,
+           COALESCE(n.b_m3_6, 0) + CASE WHEN o.due > ${EPS} AND o.age > 60 AND o.age <= 180 THEN o.due ELSE 0 END AS b_m3_6,
+           COALESCE(n.b_gt6, 0)  + CASE WHEN o.due > ${EPS} AND o.age > 180 THEN o.due ELSE 0 END AS b_gt6,
            n.last_delivery, GREATEST(r.last_pay, l.legacy_last_pay) AS last_pay
     FROM customers c
     LEFT JOIN notes n ON n.customer_id = c.id
@@ -207,6 +219,7 @@ async function customerDebts(conn, customerId = null) {
       return {
         ...r,
         billed: num(r.billed), paid: num(r.paid), debt, overdue_debt: overdue, credit: num(r.credit),
+        b_m1: num(r.b_m1), b_m2: num(r.b_m2), b_m3_6: num(r.b_m3_6), b_gt6: num(r.b_gt6),
         is_bad, over_limit,
         level: over_limit ? 'blocked' : is_bad ? 'bad' : debt > EPS ? 'debt' : 'ok',
       };
@@ -223,6 +236,11 @@ async function receivableTotals(conn) {
     settings, rows,
     billed: sum('billed'), paid: sum('paid'), debt: sum('debt'), credit: sum('credit'), overdue: sum('overdue_debt'),
     customer_count: rows.filter((r) => r.debt > EPS).length,
+    // Tuổi nợ toàn công ty — Σ 4 khoảng LUÔN bằng debt (đã gồm nợ đầu kỳ).
+    buckets: { m1: sum('b_m1'), m2: sum('b_m2'), m3_6: sum('b_m3_6'), gt6: sum('b_gt6') },
+    // Số KHÁCH đang có tiền quá hạn (chủ dự án chốt 2026-12-03 — đếm khách, không đếm phiếu),
+    // cho thống nhất với customer_count ở trên cũng đếm khách. Khách có 3 phiếu quá hạn vẫn là 1.
+    overdue_count: rows.filter((r) => r.overdue_debt > EPS).length,
   };
 }
 

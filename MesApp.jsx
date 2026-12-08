@@ -11,6 +11,7 @@ import { getLookups, getDashboard, auth, setToken, getToken, productRelated, nex
 import { setAppSettings } from "./src/appSettings.js";
 import SettingsScreen from "./src/modules/masterData/SettingsScreen.jsx";
 import Login from "./src/Login.jsx";
+import ChangePasswordRequired from "./src/ChangePasswordRequired.jsx";
 import UsersModule from "./src/modules/auth/Users.jsx";
 import { PermProvider, usePerm } from "./src/perm.jsx";
 import { fmt, fmtDate, statusClass, dueTone } from "./src/ui.js";
@@ -1320,6 +1321,11 @@ export default function MesApp() {
 
   if (authLoading) return <div className="min-h-screen flex items-center justify-center text-slate-400 text-sm">Đang tải…</div>;
   if (!user) return <Login onLogin={setUser} />;
+  // S1-26 — tài khoản còn dùng mật khẩu mặc định: bắt đổi, không vào được màn nào khác.
+  // Backend cũng chặn (403 PASSWORD_CHANGE_REQUIRED) nên không lách được bằng cách gọi API trực tiếp.
+  if (user.must_change_password) {
+    return <ChangePasswordRequired user={user} onDone={() => setUser(null)} />;
+  }
 
   return (
     <PermProvider user={user}>

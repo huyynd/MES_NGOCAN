@@ -4,6 +4,8 @@ const { buildSpecKey, legacyAttrs, specsFromBody, cleanSpecs, specValuesLabel } 
 const { upUnit } = require('../../core/lib/units');
 const { guardDelete } = require('../../core/lib/deleteGuard');
 const { getDataScope } = require('../../core/dataScope');
+// S1-21: chốt chặn phạm vi dữ liệu cho các đường đọc theo một lệnh — MỘT định nghĩa (luật 10).
+const { denyOutOfScope, poScopeCond } = require('../../core/lib/scopeGuard');
 const { applyStock, stockErrorResponse, whOutboundOkSql, whInboundOkSql } = require('../../core/lib/stock');
 const { nextSlipCode } = require('../../core/lib/codes');
 const rollsLib = require('../../core/lib/rolls');
@@ -18,6 +20,7 @@ const { isNewFlow, RUN_TASK_STATUSES, hasIssuedMaterials, assertCanRun, assertCa
 const FINAL_STAGE = require('../../core/lib/finalStage').finalStageSql('po.id'); // định nghĩa chung
 const { producedFromTasks } = require('../../core/lib/finalStage');
 const { syncOrderStatusFromProduction } = require('../../core/lib/orderStatus');
+const { currentUser, userName } = require('../../core/requestContext');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const { qtyError, roundQty } = require('../../core/lib/qty');
 const { clientMessage } = require('../../core/lib/validate'); // 500: câu chung, không lộ chi tiết CSDL
@@ -255,11 +258,25 @@ async function postTaskStock(client, po, task, finishLots = []) {
       ORDER BY (s.lot_code = $3) DESC, s.created_at ASC
       FOR UPDATE OF s`, [rollId, specKey, po.order_code])).rows;
     const total = lots.reduce((s, r) => s + Number(r.quantity), 0);
-    // TẠM BỎ CHẶN (chờ điều chỉnh logic): thiếu cuộn vẫn cho cắt — chỉ trừ phần cuộn đang có, vẫn nhập đủ bao bì.
-    // if (total < q - 1e-6) {
-    //   throw new Error(`Kho BTP chỉ còn ${total} kg cuộn [${specLabel(specs)}]. Không đủ để cắt ${q} kg.`);
-    // }
-    if (total < q - 1e-6) console.warn(`[Cắt] ${po.order_code}: BTP chỉ còn ${total} kg cuộn, cắt ${q} kg — đã bỏ qua chặn.`);
+    // Q4 / S1-24 — THIẾU CUỘN VẪN CHO CẮT, NHƯNG PHẢI GHI NGOẠI LỆ (chủ dự án chốt 2026-12-03).
+    //
+    // Vì sao cho phép: xưởng phải chạy được (sai số cân, cuộn nhập sau...). Nhưng hệ quả là phần
+    // thiếu được nhập thành bao bì mà KHÔNG có cuộn nào bị trừ — tồn kho và giá thành lệch đúng
+    // bằng số đó. Trước đây chỗ này chỉ `console.warn`, tức vết MẤT khi khởi động lại máy chủ và
+    // không ai tra được. Nay ghi thành dòng trong production_cut_exceptions.
+    //
+    // Ghi bằng CHÍNH `client` của lần nhập kho này (cùng transaction): nhập kho thành công thì
+    // chắc chắn có vết; nhập kho lỗi và rollback thì không để lại vết rác.
+    if (total < q - 1e-6) {
+      const u = currentUser();
+      await client.query(`
+        INSERT INTO production_cut_exceptions
+          (production_order_id, task_id, roll_product_id, output_product_id, spec_key, specs, unit,
+           required_qty, available_qty, shortage_qty, created_by, created_by_name)
+        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12)`,
+      [po.id, task.id || null, rollId, cutOutput || null, specKey, JSON.stringify(specs || {}),
+        upUnit(po.unit) || null, q, total, q - total, u?.id || null, userName(u)]);
+    }
 
     const finishSet = new Set((finishLots || []).map(String));
     let need = q;
@@ -437,8 +454,9 @@ exports.list = async (req, res) => {
     const limit = parseInt(req.query.limit, 10), offset = parseInt(req.query.offset, 10);
     const pageSql = limit > 0 ? ` LIMIT ${Math.min(limit, 5000)} OFFSET ${offset > 0 ? offset : 0}` : '';
 
-    // Áp dụng Data Scope
-    const scopeCond = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team' });
+    // Áp dụng Data Scope. S1-20: getDataScope push giá trị vào params và trả $n đúng vị trí.
+    // Gọi SAU khi mọi tham số khác đã push xong — dưới đây không còn $n nào được đánh nữa.
+    const scopeCond = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team', params });
     where.push(`(${scopeCond})`);
 
     const sql = `${SELECT_JOIN} WHERE ${where.join(' AND ')} ORDER BY CASE WHEN po.priority = 'Cao' THEN 1 WHEN po.priority = 'Trung bình' THEN 2 ELSE 3 END, po.created_at DESC${pageSql}`;
@@ -449,6 +467,7 @@ exports.list = async (req, res) => {
 
 exports.getById = async (req, res) => {
   if (notUuid(res, req.params.id)) return;
+  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const { rows } = await db.query(`${SELECT_JOIN} WHERE po.id = $1 AND po.is_deleted = FALSE`, [req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' });
@@ -500,22 +519,32 @@ exports.create = async (req, res) => {
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi tạo lệnh sản xuất' }); }
 };
 
+// S1-23: mọi chốt chặn + lần ghi nằm TRONG MỘT transaction, kiểm LẠI sau khi đã khóa dòng lệnh.
+// Trước đây các chốt chặn đọc bằng `db` (không khóa) rồi mới UPDATE → người khác kịp nhập kho /
+// xuất NVL giữa lúc kiểm và lúc ghi, nên đổi được sản phẩm / đơn vị / thông số hoặc lùi được trạng
+// thái của lệnh vừa có tồn → LỆCH TỒN. Thứ tự khóa: phiếu xuất của lệnh → dòng lệnh (CÙNG thứ tự
+// với createMaterialReturn, finish, requestMaterials, closingController.close, remove).
 exports.update = async (req, res) => {
+  const client = await db.pool.connect();
   try {
     const b = req.body;
+    await client.query('BEGIN');
+    const bail = async (code, body) => { await client.query('ROLLBACK'); return res.status(code).json(body); };
+    await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [req.params.id]);
+    await client.query(`SELECT 1 FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [req.params.id]);
     // Không cho sửa NỘI DUNG lệnh đã Hoàn thành/Đã hủy, TRỪ KHI lệnh Hoàn thành mà
     // có công đoạn chưa gán máy/ca/đội/công nhân/thực tế (cần bổ sung).
     const contentKeys = Object.keys(b).filter((k) => k !== 'status');
     let restrictToAssignment = false; // lệnh Hoàn thành: chỉ cho bổ sung máy/ca/đội/công nhân/ghi chú
     let capCheck = false; // trần NVL: chỉ kiểm khi SL / đơn vị THỰC SỰ đổi (form gửi lại đủ trường mỗi lần lưu)
     if (contentKeys.length) {
-      const cur = (await db.query(`SELECT id, order_code, nvl_strict, status, product_id, customer_id, quantity, unit, spec_key, specs, sales_order_item_id FROM production_orders WHERE id = $1 AND is_deleted = FALSE`, [req.params.id])).rows[0];
+      const cur = (await client.query(`SELECT id, order_code, nvl_strict, status, product_id, customer_id, quantity, unit, spec_key, specs, sales_order_item_id FROM production_orders WHERE id = $1 AND is_deleted = FALSE`, [req.params.id])).rows[0];
       if (cur && cur.status === 'Đã hủy') {
-        return res.status(400).json({ message: `Lệnh đã Hủy — không thể sửa.` });
+        return bail(400, { message: `Lệnh đã Hủy — không thể sửa.` });
       }
       // Spec 10.10: lệnh mới đã xuất NVL → không đổi số lượng (định mức/tiêu hao tính theo SL lệnh lúc xuất)
-      if (cur && isNewFlow(cur) && b.quantity !== undefined && Number(b.quantity) !== Number(cur.quantity) && await hasIssuedMaterials(db, cur)) {
-        return res.status(400).json({ message: `Lệnh ${cur.order_code} đã xuất NVL nên không sửa số lượng được. Muốn làm thêm, hãy tạo lệnh sản xuất mới.` });
+      if (cur && isNewFlow(cur) && b.quantity !== undefined && Number(b.quantity) !== Number(cur.quantity) && await hasIssuedMaterials(client, cur)) {
+        return bail(400, { message: `Lệnh ${cur.order_code} đã xuất NVL nên không sửa số lượng được. Muốn làm thêm, hãy tạo lệnh sản xuất mới.` });
       }
       // LSX tạo từ dòng đơn hàng: Sản phẩm / Khách hàng / SL cần SX / Đơn vị KẾ THỪA từ đơn, không sửa ở LSX
       // (sửa ở đây sẽ lệch ngược với đơn: planned_qty của dòng đơn tính theo Σ SL các LSX).
@@ -528,7 +557,7 @@ exports.update = async (req, res) => {
         if (b.quantity !== undefined && Number(b.quantity) !== Number(cur.quantity)) changed.push('số lượng cần sản xuất');
         if (b.unit !== undefined && s(b.unit && upUnit(b.unit)) !== s(cur.unit && upUnit(cur.unit))) changed.push('đơn vị');
         if (changed.length) {
-          return res.status(400).json({ message: `Lệnh tạo từ đơn hàng — ${changed.join(', ')} kế thừa từ đơn, không sửa ở lệnh sản xuất. Hãy sửa ở đơn hàng (hoặc hủy lệnh rồi lên kế hoạch lại).` });
+          return bail(400, { message: `Lệnh tạo từ đơn hàng — ${changed.join(', ')} kế thừa từ đơn, không sửa ở lệnh sản xuất. Hãy sửa ở đơn hàng (hoặc hủy lệnh rồi lên kế hoạch lại).` });
         }
         // Thông số cũng KẾ THỪA từ dòng đơn: bỏ qua thông số form gửi lên (trước đây form kiểu cũ ghi đè,
         // làm mất Số lớp và gộp "Rộng × Dài" → hàng nhập kho lệch thông số với đơn, phiếu giao không thấy hàng).
@@ -536,7 +565,7 @@ exports.update = async (req, res) => {
       }
       if (cur && cur.status === 'Hoàn thành') {
         // Kiểm tra xem có công đoạn chưa đủ thông tin không
-        const { rows: incompleteTasks } = await db.query(
+        const { rows: incompleteTasks } = await client.query(
           `SELECT id FROM production_tasks
            WHERE production_order_id = $1
              AND (machine_id IS NULL OR shift IS NULL OR shift = ''
@@ -546,13 +575,13 @@ exports.update = async (req, res) => {
           [req.params.id]
         );
         if (!incompleteTasks.length) {
-          return res.status(400).json({ message: `Lệnh đã Hoàn thành và tất cả công đoạn đã đầy đủ thông tin — không thể sửa.` });
+          return bail(400, { message: `Lệnh đã Hoàn thành và tất cả công đoạn đã đầy đủ thông tin — không thể sửa.` });
         }
         // Lệnh ĐÃ nhập kho: KHÔNG cho đổi sản phẩm / số lượng (sẽ lệch tồn),
         // chỉ cho bổ sung máy/ca/đội/công nhân/ghi chú.
         if ((b.product_id !== undefined && b.product_id !== cur.product_id) ||
             (b.quantity !== undefined && Number(b.quantity) !== Number(cur.quantity))) {
-          return res.status(400).json({ message: 'Lệnh đã Hoàn thành (đã nhập kho) — chỉ được bổ sung máy/ca/đội/công nhân/ghi chú, KHÔNG được đổi sản phẩm hoặc số lượng.' });
+          return bail(400, { message: 'Lệnh đã Hoàn thành (đã nhập kho) — chỉ được bổ sung máy/ca/đội/công nhân/ghi chú, KHÔNG được đổi sản phẩm hoặc số lượng.' });
         }
         restrictToAssignment = true;
       }
@@ -563,7 +592,7 @@ exports.update = async (req, res) => {
       // syncOrderInventory nhập kho theo product_id + specs HIỆN TẠI của lệnh và chỉ nhớ posted_qty:
       // đổi giữa chừng thì phần đã nhập nằm ở SP cũ, còn mọi điều chỉnh sau đó cộng/trừ vào SP mới → lệch kho.
       // Chỉ chặn khi giá trị THỰC SỰ đổi (form gửi lại đủ trường mỗi lần lưu). Đổi SL vẫn được.
-      if (cur && !restrictToAssignment && await hasPostedStock(db, req.params.id)) {
+      if (cur && !restrictToAssignment && await hasPostedStock(client, req.params.id)) {
         const changed = [];
         if (b.product_id !== undefined && b.product_id !== cur.product_id) changed.push('sản phẩm');
         if (b.unit !== undefined && cur.unit != null && upUnit(b.unit) !== upUnit(cur.unit)) changed.push('đơn vị');
@@ -573,7 +602,7 @@ exports.update = async (req, res) => {
           if (buildSpecKey(specsFromBody(b, cur.specs)) !== curKey) changed.push('thông số');
         }
         if (changed.length) {
-          return res.status(400).json({ message: `Lệnh đã có sản lượng nhập kho — không đổi được ${changed.join(', ')}. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) rồi mới đổi, hoặc tạo lệnh mới.` });
+          return bail(400, { message: `Lệnh đã có sản lượng nhập kho — không đổi được ${changed.join(', ')}. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) rồi mới đổi, hoặc tạo lệnh mới.` });
         }
       }
     }
@@ -581,19 +610,19 @@ exports.update = async (req, res) => {
     // (trước đây khối kiểm ở trên bỏ qua `status` → mở lại được lệnh "Đã hủy", đưa lệnh đã nhập kho về
     // "Chờ duyệt" rồi xoá). Lệnh đã có sản lượng nhập kho không lùi về trạng thái "chưa sản xuất" / huỷ.
     if (b.status !== undefined) {
-      const cur = (await db.query(`SELECT id, order_code, status, nvl_strict FROM production_orders WHERE id = $1 AND is_deleted = FALSE`, [req.params.id])).rows[0];
-      if (!cur) return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' });
+      const cur = (await client.query(`SELECT id, order_code, status, nvl_strict FROM production_orders WHERE id = $1 AND is_deleted = FALSE`, [req.params.id])).rows[0];
+      if (!cur) return bail(404, { message: 'Không tìm thấy lệnh sản xuất' });
       if (b.status !== cur.status) {
         // Lệnh mới đã Hoàn thành chỉ mở lại qua "Hủy hoàn thành" dòng phân công (Nhật ký T12) — không đổi tay trạng thái
         if (isNewFlow(cur) && cur.status === 'Hoàn thành') {
-          return res.status(400).json({ message: `Lệnh ${cur.order_code} đã hoàn thành — không đổi trạng thái được. Nếu cần làm tiếp, nhờ Admin bấm "Hủy hoàn thành" ở dòng phân công của lệnh.` });
+          return bail(400, { message: `Lệnh ${cur.order_code} đã hoàn thành — không đổi trạng thái được. Nếu cần làm tiếp, nhờ Admin bấm "Hủy hoàn thành" ở dòng phân công của lệnh.` });
         }
-        if (b.status === 'Đang sản xuất') await assertCanRun(db, cur); // QT2
+        if (b.status === 'Đang sản xuất') await assertCanRun(client, cur); // QT2
         if (!(PO_TRANSITIONS[cur.status] || []).includes(b.status)) {
-          return res.status(400).json({ message: `Không thể chuyển trạng thái lệnh "${cur.status}" → "${b.status}".` });
+          return bail(400, { message: `Không thể chuyển trạng thái lệnh "${cur.status}" → "${b.status}".` });
         }
-        if (PO_NO_STOCK_STATUSES.has(b.status) && await hasPostedStock(db, req.params.id)) {
-          return res.status(400).json({ message: `Lệnh đã có sản lượng nhập kho — không chuyển về "${b.status}" được. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) trước.` });
+        if (PO_NO_STOCK_STATUSES.has(b.status) && await hasPostedStock(client, req.params.id)) {
+          return bail(400, { message: `Lệnh đã có sản lượng nhập kho — không chuyển về "${b.status}" được. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) trước.` });
         }
       }
     }
@@ -601,7 +630,7 @@ exports.update = async (req, res) => {
     // lệnh sang 'Hoàn thành' qua đây, lệnh sẽ mang trạng thái Hoàn thành mà KHÔNG ghi kho (tồn thiếu).
     // Trạng thái 'Hoàn thành' cấp lệnh chỉ được suy ra tự động từ các dòng đã hoàn thành (recomputeOrder).
     if (b.status === 'Hoàn thành') {
-      return res.status(400).json({ message: 'Không đặt tay trạng thái lệnh sang "Hoàn thành". Hãy hoàn thành từng dòng phân công ở màn chi tiết lệnh (nút "Hoàn thành"); lệnh sẽ tự chuyển Hoàn thành khi đủ sản lượng.' });
+      return bail(400, { message: 'Không đặt tay trạng thái lệnh sang "Hoàn thành". Hãy hoàn thành từng dòng phân công ở màn chi tiết lệnh (nút "Hoàn thành"); lệnh sẽ tự chuyển Hoàn thành khi đủ sản lượng.' });
     }
     // Khi lệnh đã Hoàn thành: CHỈ cho phép các trường bổ sung bên dưới (không đụng SP/SL/thông số).
     const ASSIGNMENT_ONLY = new Set(['machine_id', 'shift', 'assigned_team', 'assigned_worker', 'planned_date', 'note', 'status']);
@@ -620,7 +649,7 @@ exports.update = async (req, res) => {
     if (!restrictToAssignment && (b.specs !== undefined || b.attr_size !== undefined || b.attr_thickness !== undefined || b.attr_color !== undefined)) {
       // Client cũ chỉ gửi attr_* → giữ các thông số đang có mà attr_* không mang (Số lớp…)
       const curSpecs = b.specs === undefined
-        ? (await db.query(`SELECT specs FROM production_orders WHERE id = $1`, [req.params.id])).rows[0]?.specs
+        ? (await client.query(`SELECT specs FROM production_orders WHERE id = $1`, [req.params.id])).rows[0]?.specs
         : null;
       const specs = specsFromBody(b, curSpecs);
       const a = legacyAttrs(specs);
@@ -631,52 +660,40 @@ exports.update = async (req, res) => {
       cols.push(`attr_color = $${i++}`); vals.push(a.color || null);
       cols.push(`group_key = $${i++}`); vals.push([b.product_id || '', buildSpecKey(specs)].join('||'));
     }
-    if (!cols.length) return res.status(400).json({ message: 'Không có trường để cập nhật' });
+    if (!cols.length) return bail(400, { message: 'Không có trường để cập nhật' });
     const updateSql = `UPDATE production_orders SET ${cols.join(', ')} WHERE id = $${i} AND is_deleted = FALSE RETURNING *`;
     const updateVals = [...vals, req.params.id];
     let rows, materialReturn = null;
     if (b.status === 'Đã hủy') {
-      // Hủy + trả NVL trong 1 transaction. Khóa phiếu rồi đến lệnh (cùng thứ tự với xác nhận phiếu), kiểm lại điều kiện.
-      const client = await db.pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [req.params.id]);
-        const po = (await client.query(
-          `SELECT order_code, status FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [req.params.id])).rows[0];
-        const blocked = !po ? [404, 'Không tìm thấy lệnh sản xuất']
-          : po.status === 'Hoàn thành' ? [400, 'Lệnh đã Hoàn thành — không hủy được.']
-          : await hasPostedStock(client, req.params.id) ? [400, 'Lệnh đã có sản lượng nhập kho — không hủy được. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) trước.'] : null;
-        if (blocked) { await client.query('ROLLBACK'); return res.status(blocked[0]).json({ message: blocked[1] }); }
-        if (po.status !== 'Đã hủy') materialReturn = await returnMaterialsOnCancel(client, req.params.id, po.order_code);
-        rows = (await client.query(updateSql, updateVals)).rows;
-        await client.query('COMMIT');
-      } catch (err) {
-        await client.query('ROLLBACK');
-        if (stockErrorResponse(res, err)) return;
-        throw err;
-      } finally { client.release(); }
-    } else if (capCheck) {
-      // Đổi SL / đơn vị: kiểm lại trần NVL đầu vào (lệnh nvl_strict) trong cùng transaction — vượt thì ROLLBACK + 400.
-      // (Nhánh 'Đã hủy' ở trên CỐ Ý không kiểm trần: hủy lệnh không tăng NVL, phải luôn hủy được.)
-      const client = await db.pool.connect();
-      try {
-        await client.query('BEGIN');
-        // Khóa phiếu xuất rồi đến lệnh — cùng thứ tự với requestMaterials / savePlannedMaterials
-        await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [req.params.id]);
-        await client.query(`SELECT 1 FROM production_orders WHERE id = $1 FOR UPDATE`, [req.params.id]);
-        rows = (await client.query(updateSql, updateVals)).rows;
-        const capErr = rows.length ? await inputCapError(client, req.params.id) : null;
-        if (capErr) { await client.query('ROLLBACK'); return res.status(400).json({ message: capErr }); }
-        await client.query('COMMIT');
-      } catch (err) { await client.query('ROLLBACK'); throw err; } finally { client.release(); }
+      // Hủy + trả NVL: kiểm lại điều kiện SAU KHI ĐÃ KHÓA (khóa lấy ở đầu hàm).
+      const po = (await client.query(
+        `SELECT order_code, status FROM production_orders WHERE id = $1 AND is_deleted = FALSE`, [req.params.id])).rows[0];
+      const blocked = !po ? [404, 'Không tìm thấy lệnh sản xuất']
+        : po.status === 'Hoàn thành' ? [400, 'Lệnh đã Hoàn thành — không hủy được.']
+        : await hasPostedStock(client, req.params.id) ? [400, 'Lệnh đã có sản lượng nhập kho — không hủy được. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) trước.'] : null;
+      if (blocked) return bail(blocked[0], { message: blocked[1] });
+      if (po.status !== 'Đã hủy') materialReturn = await returnMaterialsOnCancel(client, req.params.id, po.order_code);
+      rows = (await client.query(updateSql, updateVals)).rows;
     } else {
-      rows = (await db.query(updateSql, updateVals)).rows;
+      rows = (await client.query(updateSql, updateVals)).rows;
+      if (capCheck) {
+        // Đổi SL / đơn vị: kiểm lại trần NVL đầu vào (lệnh nvl_strict) trong cùng transaction — vượt thì ROLLBACK + 400.
+        // (Nhánh 'Đã hủy' ở trên CỐ Ý không kiểm trần: hủy lệnh không tăng NVL, phải luôn hủy được.)
+        const capErr = rows.length ? await inputCapError(client, req.params.id) : null;
+        if (capErr) return bail(400, { message: capErr });
+      }
     }
-    if (!rows.length) return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' });
+    if (!rows.length) return bail(404, { message: 'Không tìm thấy lệnh sản xuất' });
     // Hủy lệnh hoặc đổi SL → tính lại planned_qty của dòng đơn gắn với lệnh
-    await recomputePlannedQty(db, rows[0].sales_order_item_id);
+    await recomputePlannedQty(client, rows[0].sales_order_item_id);
+    await client.query('COMMIT');
     res.json({ ...rows[0], material_return_code: materialReturn });
-  } catch (err) { if (gateErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: 'Lỗi khi cập nhật' }); }
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (gateErrorResponse(res, err)) return;
+    if (stockErrorResponse(res, err)) return;
+    console.error(err); res.status(500).json({ message: 'Lỗi khi cập nhật' });
+  } finally { client.release(); }
 };
 
 // Lập lịch / phân bổ nguồn lực
@@ -779,30 +796,48 @@ async function recomputePlannedQty(conn, soItemId) {
     WHERE it.id = $1`, [soItemId]);
 }
 
+// S1-23: mọi chốt chặn + lần ghi nằm TRONG MỘT transaction, kiểm LẠI sau khi đã khóa dòng lệnh.
+// Trước đây 4 câu đọc rời không khóa → người khác kịp xuất NVL / nhập kho giữa lúc kiểm và lúc ghi,
+// xóa được lệnh đã có tồn hoặc đã xuất NVL → tồn / NVL mồ côi.
+// Thứ tự khóa: phiếu xuất của lệnh → dòng lệnh (CÙNG thứ tự với createMaterialReturn, finish,
+// requestMaterials, closingController.close — đổi thứ tự là deadlock).
 exports.remove = async (req, res) => {
+  const client = await db.pool.connect();
   try {
+    const poId = req.params.id;
+    await client.query('BEGIN');
+    const bail = async (code, message) => { await client.query('ROLLBACK'); return res.status(code).json({ message }); };
+    await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [poId]);
+    const po = (await client.query(
+      `SELECT sales_order_item_id, materials_issued FROM production_orders
+        WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
+    if (!po) return bail(404, 'Không tìm thấy lệnh sản xuất');
+
     // M04: lệnh đã có sản lượng nhập kho thì không xoá (dù đang ở trạng thái nào) — tồn đã nhập sẽ mồ côi.
-    if (await hasPostedStock(db, req.params.id)) {
-      return res.status(400).json({ message: 'Lệnh đã có sản lượng nhập kho — không xoá được. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) trước.' });
+    if (await hasPostedStock(client, poId)) {
+      return bail(400, 'Lệnh đã có sản lượng nhập kho — không xoá được. Hãy đưa SL thực các lần về 0 (kho tự trừ lại) trước.');
     }
     // Đã yêu cầu / xuất NVL: phải Hủy lệnh trước để hệ thống xử lý phiếu và trả NVL (xóa thẳng sẽ mất NVL)
-    if ((await db.query(`SELECT 1 FROM production_orders WHERE id = $1 AND materials_issued`, [req.params.id])).rowCount) {
-      return res.status(400).json({ message: 'Lệnh đã yêu cầu / xuất NVL — vui lòng Hủy lệnh trước (hệ thống tự trả NVL), rồi mới xóa.' });
+    if (po.materials_issued) {
+      return bail(400, 'Lệnh đã yêu cầu / xuất NVL — vui lòng Hủy lệnh trước (hệ thống tự trả NVL), rồi mới xóa.');
     }
-    const g = await guardDelete('production_orders', req.params.id, {
+    const g = await guardDelete('production_orders', poId, {
+      conn: client, // kiểm trạng thái TRONG transaction, sau khi đã khóa dòng
       allow: ['Đã hủy', 'Chờ duyệt'],
       message: 'Không thể xóa lệnh đang sản xuất / đã lên kế hoạch / đã hoàn thành. Chỉ xóa được lệnh ở trạng thái "Đã hủy" (hoặc "Chờ duyệt" chưa lên lịch). Vui lòng hủy lệnh trước.',
     });
-    if (g.notFound) return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' });
-    if (g.blocked) return res.status(400).json({ message: g.message });
+    if (g.notFound) return bail(404, 'Không tìm thấy lệnh sản xuất');
+    if (g.blocked) return bail(400, g.message);
 
-    const soItemId = (await db.query(`SELECT sales_order_item_id FROM production_orders WHERE id = $1`, [req.params.id])).rows[0]?.sales_order_item_id;
-    const { rowCount } = await db.query(
-      `UPDATE production_orders SET is_deleted = TRUE WHERE id = $1 AND is_deleted = FALSE`, [req.params.id]);
-    if (!rowCount) return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' });
-    await recomputePlannedQty(db, soItemId); // trừ lại planned_qty của dòng đơn
+    const { rowCount } = await client.query(
+      `UPDATE production_orders SET is_deleted = TRUE WHERE id = $1 AND is_deleted = FALSE`, [poId]);
+    if (!rowCount) return bail(404, 'Không tìm thấy lệnh sản xuất');
+    await recomputePlannedQty(client, po.sales_order_item_id); // trừ lại planned_qty của dòng đơn
+    await client.query('COMMIT');
     res.json({ message: 'Đã xóa lệnh sản xuất' });
-  } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi xóa' }); }
+  } catch (err) {
+    await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: 'Lỗi khi xóa' });
+  } finally { client.release(); }
 };
 
 /* ===== Phân công sản xuất (chia lệnh nhỏ theo công đoạn + sản lượng) ===== */
@@ -814,7 +849,10 @@ exports.gantt = async (req, res) => {
     const where = ['t.planned_date IS NOT NULL'];
     const params = []; let i = 1;
     if (to) { where.push(`t.planned_date <= $${i++}`); params.push(to); }
-    if (from) { where.push(`COALESCE(t.planned_end_date, t.planned_date) >= $${i++}`); params.push(from); }
+    if (from) { where.push(`COALESCE(t.planned_end_date, t.planned_date) >= ${i++}`); params.push(from); }
+    // S1-21: lọc phạm vi NGAY TRONG truy vấn (danh sách, không có :id nào để kiểm). Gọi SAU khi
+    // mọi tham số bộ lọc đã push để $n không lệch.
+    const ganttScope = poScopeCond(req, params);
     const { rows } = await db.query(`
       SELECT t.id, t.task_code, t.stage, t.quantity, t.status, t.shift, t.assigned_team,
              t.planned_date AS start_date, COALESCE(t.planned_end_date, t.planned_date) AS end_date,
@@ -824,7 +862,7 @@ exports.gantt = async (req, res) => {
       LEFT JOIN machines m ON m.id = t.machine_id
       JOIN production_orders po ON po.id = t.production_order_id
       JOIN products p ON p.id = po.product_id
-      WHERE ${where.join(' AND ')}
+      WHERE ${where.join(' AND ')} AND (${ganttScope})
       ORDER BY m.factory NULLS LAST, m.name NULLS LAST, t.planned_date`, params);
     res.json({ data: rows });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy dữ liệu Gantt' }); }
@@ -832,6 +870,8 @@ exports.gantt = async (req, res) => {
 
 // GET /api/production-orders/:id/tasks
 exports.getTasks = async (req, res) => {
+  if (notUuid(res, req.params.id)) return;
+  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const { rows } = await db.query(`
       SELECT t.*, m.name AS machine_name, m.factory AS machine_factory
@@ -851,6 +891,8 @@ exports.executionTasks = async (req, res) => {
     if (worker) { where.push(`t.assigned_worker = $${i++}`); params.push(worker); }
     if (status) { where.push(`t.status = $${i++}`); params.push(status); }
     if (q)      { where.push(`(po.order_code ILIKE $${i} OR p.product_name ILIKE $${i} OR p.product_code ILIKE $${i})`); params.push(`%${q}%`); i++; }
+    // S1-21: lọc phạm vi nhà máy. Gọi SAU khi mọi bộ lọc đã push để $n không lệch.
+    where.push(`(${poScopeCond(req, params)})`);
     const { rows } = await db.query(`
       SELECT t.id, t.task_code, t.stage, t.quantity, t.actual_qty, t.scrap_qty, t.status, t.shift,
              t.planned_date, t.planned_end_date, t.assigned_team, t.assigned_worker,
@@ -878,6 +920,8 @@ exports.executionTasks = async (req, res) => {
 // GET /api/production/task-by-code/:code — tra lô theo mã (cho quét QR)
 exports.getTaskByCode = async (req, res) => {
   try {
+    const codeParams = [req.params.code];
+    const codeScope = poScopeCond(req, codeParams);   // S1-21
     const { rows } = await db.query(`
       SELECT t.*, m.name AS machine_name,
              po.order_code, po.quantity AS order_quantity, po.attr_color, po.attr_size, po.attr_thickness, po.unit,
@@ -888,7 +932,8 @@ exports.getTaskByCode = async (req, res) => {
       LEFT JOIN machines m ON m.id = t.machine_id
       LEFT JOIN customers c ON c.id = po.customer_id
       LEFT JOIN sales_orders so ON so.id = po.sales_order_id
-      WHERE t.task_code = $1 LIMIT 1`, [req.params.code]);
+      WHERE t.task_code = $1 AND (${codeScope}) LIMIT 1`, codeParams);
+    // Lô của lệnh NGOÀI phạm vi trả CÙNG câu với lô không tồn tại — không tiết lộ lô đó có thật.
     if (!rows.length) return res.status(404).json({ message: 'Không tìm thấy lô: ' + req.params.code });
     res.json(rows[0]);
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi tra lô' }); }
@@ -896,6 +941,8 @@ exports.getTaskByCode = async (req, res) => {
 
 // GET /api/production-orders/:id/materials — NVL gợi ý từ BOM (theo SL lệnh) + đã ghi nhận
 exports.getMaterials = async (req, res) => {
+  if (notUuid(res, req.params.id)) return;
+  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const poId = req.params.id;
     const po = (await db.query(
@@ -966,6 +1013,8 @@ exports.saveMaterials = async (req, res) => {
 // ── NVL CẦN CUNG CẤP (kế hoạch cấp NVL cho lệnh) + Yêu cầu NVL (xuất kho) ──────
 // GET /api/production-orders/:id/planned-materials — danh sách NVL cần cung cấp + tồn kho hiện tại
 exports.getPlannedMaterials = async (req, res) => {
+  if (notUuid(res, req.params.id)) return;
+  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const poId = req.params.id;
     const po = (await db.query(`SELECT materials_issued FROM production_orders WHERE id = $1`, [poId])).rows[0];
@@ -1172,6 +1221,7 @@ exports.requestMaterials = async (req, res) => {
 // GET /api/production-orders/:id/material-returns — phần NVL đã xuất còn trả được + các phiếu trả đã lập
 exports.materialReturns = async (req, res) => {
   if (notUuid(res, req.params.id)) return;
+  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const lines = await orderSources(db, req.params.id);
     const returns = (await db.query(
@@ -1195,9 +1245,24 @@ exports.createMaterialReturn = async (req, res) => {
     const poId = req.params.id;
     await client.query('BEGIN');
     await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [poId]);
-    const po = (await client.query(`SELECT id, order_code, status, quantity, nvl_strict FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
+    const po = (await client.query(`SELECT id, order_code, status, quantity, nvl_strict, close_reason FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' }); }
     if (po.status === 'Đã hủy') { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Lệnh đã Hủy — NVL đã được trả khi hủy lệnh.' }); }
+    // D14 — LỆNH ĐÃ ĐÓNG = ĐÃ CHỐT SỔ, không trả NVL được nữa. Chặn MỘT CHIỀU (chủ dự án chốt
+    // 2026-12-08): "trả rồi mới đóng" VẪN CHO QUA (bên đóng thấy không còn gì để trả → hao hụt 0,
+    // sổ đúng); chỉ chặn "đóng rồi mới trả".
+    // Vì sao: khi đóng, phần NVL chưa dùng mà không trả đã được ghi thành HAO HỤT (có lý do, vượt
+    // ngưỡng thì phải duyệt). Cho trả thêm sau đó thì kho +N trong khi hao hụt N vẫn nằm đó → sổ
+    // THỪA N so với số thực xuất. Bản ghi hao hụt có thể đã được duyệt nên KHÔNG sửa nó; chặn ở
+    // đây là chỗ đúng. Người dùng muốn trả thật thì bấm "Hủy hoàn thành" rồi trả.
+    // Đọc close_reason SAU khi đã lấy khóa FOR UPDATE ở trên — đọc trước khóa là lại đọc số cũ.
+    if (po.close_reason != null) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        code: 'ORDER_CLOSED',
+        message: `Lệnh ${po.order_code} đã đóng — bấm "Hủy hoàn thành" trước nếu muốn trả NVL.`,
+      });
+    }
     const sources = await orderSources(client, poId);
     const byId = new Map(sources.map((r) => [r.trx_id, r]));
     const picks = [];
@@ -1495,6 +1560,8 @@ exports.saveTasks = async (req, res) => {
 // GET /api/production-orders/:id/roll-availability — tồn cuộn khả dụng ở BTP khớp thông số lệnh
 // (ưu tiên lô của chính lệnh, rồi FIFO) — cho màn Cắt.
 exports.rollAvailability = async (req, res) => {
+  if (notUuid(res, req.params.id)) return;
+  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const po = (await db.query(
       `SELECT po.id, po.order_code, po.product_id, po.specs, p.product_type FROM production_orders po

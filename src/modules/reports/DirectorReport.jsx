@@ -316,7 +316,7 @@ function SalesView({ s, r, period }) {
     insights.push({
       tone: ovPct >= 30 ? "bad" : ovPct >= 10 ? "warn" : "good", icon: AlertTriangle,
       title: `${ovPct}% dư nợ đã quá hạn`,
-      text: `${short(r.overdue_amount)} · ${fmt(r.overdue_count)} phiếu giao quá ${r.overdue_days} ngày`,
+      text: `${short(r.overdue_amount)} · ${fmt(r.overdue_count)} khách quá ${r.overdue_days} ngày`,
     });
   }
   if (top5[0] && total > 0) {
@@ -520,7 +520,7 @@ function SalesView({ s, r, period }) {
               <div className="mt-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-rose-500">Quá hạn</div>
             </Donut>
             <div className="w-full flex-1 space-y-3">
-              {[["Quá hạn", r.overdue_amount, C.overdue, `${fmt(r.overdue_count)} phiếu giao`], ["Trong hạn", r.intime_amount, C.intime, `≤ ${r.overdue_days} ngày`]].map(([lb, v, col, sub]) => (
+              {[["Quá hạn", r.overdue_amount, C.overdue, `${fmt(r.overdue_count)} khách`], ["Trong hạn", r.intime_amount, C.intime, `≤ ${r.overdue_days} ngày`]].map(([lb, v, col, sub]) => (
                 <div key={lb} className="rounded-xl border border-slate-100 px-3.5 py-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500"><span className="h-2 w-2 rounded-full" style={{ background: col }} />{lb}</div>
                   <div className="mt-1 flex items-baseline justify-between gap-2">
@@ -894,6 +894,8 @@ function ProdView({ p, period }) {
   const navigate = useNavigate();
   const periodLb = period === "week" ? "Tuần này · mới + chuyển kỳ" : "Tháng này · mới + chuyển kỳ";
   const o = p.output || {}, ord = p.orders || {}, shortages = p.shortages || [], low = p.low_stock || [];
+  // Q4 / S1-24 — Cắt thiếu cuộn: chỉ hiện khi trong kỳ CÓ xảy ra, để báo cáo không bị làm nhiễu.
+  const cutEx = p.cut_shortage || { count: 0, total_shortage: 0, recent: [] };
   // % đạt = làm ra trong kỳ / kế hoạch kỳ (chuyển kỳ trước + mới) — chốt 2026-11-13
   const achieve = pct(o.actual, o.plan);
   const [view, setView] = useState("all");
@@ -1009,7 +1011,44 @@ function ProdView({ p, period }) {
         </Panel>
       </div>
 
-      {/* R8: % sản lượng bị khách cắt theo khách hàng — chỉ hiện khi kỳ có phần bị cắt */}
+{/* Q4 / S1-24 — Cắt thiếu cuộn. Mỗi lần ở đây là một lần nhập bao bì nhiều hơn số cuộn
+          thực có ở kho BTP: phần thiếu thành thành phẩm mà không có cuộn nào bị trừ, nên tồn kho và
+          giá thành lệch đúng bằng số đó. Chủ dự án chốt cho phép làm, nhưng phải thấy được. */}
+      {cutEx.count > 0 && (
+        <Panel delay={400} icon={AlertTriangle} title="Cắt thiếu cuộn"
+          subtitle={`${periodLb} · nhập bao bì nhiều hơn số cuộn thực có ở kho BTP — tồn kho và giá thành lệch đúng bằng phần thiếu`}>
+          <div className="mb-3 flex items-baseline gap-5">
+            <div>
+              <div className="text-xs font-medium text-slate-500">Số lần</div>
+              <div className="font-display text-2xl font-semibold tabular-nums text-rose-600">{fmt(cutEx.count)}</div>
+            </div>
+            <div>
+              <div className="text-xs font-medium text-slate-500">Tổng thiếu</div>
+              <div className="font-display text-2xl font-semibold tabular-nums text-rose-600">{fmt(cutEx.total_shortage)} <span className="text-sm font-medium text-slate-400">kg</span></div>
+            </div>
+          </div>
+          <ul className="divide-y divide-slate-100">
+            {(cutEx.recent || []).map((r, i) => (
+              <li key={`${r.order_code}-${r.at}-${i}`} className="py-2.5 first:pt-0">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 truncate text-sm font-medium text-slate-800" title={r.roll || ""}>
+                    {r.order_code} <span className="text-xs font-normal text-slate-400">· {r.roll || "—"}</span>
+                  </span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-rose-600">−{fmt(r.shortage)} <span className="text-xs font-medium text-slate-400">{r.unit || "KG"}</span></span>
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Cần {fmt(r.required)} · có {fmt(r.available)} {r.unit || "KG"} · {fmtDate(r.at)}{r.by ? ` · ${r.by}` : ""}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {cutEx.count > (cutEx.recent || []).length && (
+            <div className="mt-2 text-xs text-slate-400">Hiện {(cutEx.recent || []).length} lần gần nhất trong {fmt(cutEx.count)} lần.</div>
+          )}
+        </Panel>
+      )}
+
+            {/* R8: % sản lượng bị khách cắt theo khách hàng — chỉ hiện khi kỳ có phần bị cắt */}
       {cutCust.length > 0 && (
         <Panel delay={420} icon={PackageX} title="Sản lượng bị khách cắt"
           subtitle={`${periodLb} · tỉ lệ tính trên SL đặt trong kỳ của riêng từng khách`}>

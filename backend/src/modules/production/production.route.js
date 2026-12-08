@@ -49,6 +49,8 @@ router.get('/production/closing/periods/:month', closing.getPeriod);
 router.get('/production-orders/:id/close-preview', closing.closePreview);
 router.post('/production-orders/:id/close', closing.close);
 router.post('/production-orders/:id/reopen', closing.reopen);
+// Q3 / S1-22 — nhật ký đóng / hủy đóng lệnh: CHỈ ĐỌC. Không có route sửa hay xoá (bảng chỉ-ghi-thêm).
+router.get('/production-orders/:id/closing-log', closing.closingLog);
 router.post('/production-orders/:id/request-materials', requirePerm('production:request'), production.requestMaterials);
 router.delete('/production-orders/:id', requirePerm('production:delete'), production.remove);
 

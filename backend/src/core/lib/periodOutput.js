@@ -28,10 +28,19 @@ const r1 = (v) => Math.round((Number(v) || 0) * 10) / 10;
 // Ngày theo giờ Việt Nam (DB mặc định UTC → việc làm 00:00–07:00 bị lùi sang hôm trước). Cùng quy ước với scrapSummary.
 const VN = (col) => `(${col} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
 
-async function periodOutput(db, from, to, { ids, scopeSql = 'TRUE' } = {}) {
-  const params = [from, to];
+/**
+ * S1-20: `scopeSql` có thể chứa tham số ($3, $4…) do getDataScope đánh số. Chỗ gọi phải dựng mảng
+ * tham số BẮT ĐẦU bằng [from, to] rồi đưa getDataScope push tiếp vào chính mảng đó, và truyền lại
+ * qua `scopeParams` — như vậy $n trong scopeSql khớp đúng vị trí thật.
+ *   const scopeParams = [from, to];
+ *   const scopeSql = getDataScope(req, 'production', 'view', { factoryCol: 'po.assigned_team', params: scopeParams });
+ *   await periodOutput(db, from, to, { scopeSql, scopeParams });
+ * Không truyền `scopeParams` thì vẫn chạy như cũ ([from, to], ids = $3).
+ */
+async function periodOutput(db, from, to, { ids, scopeSql = 'TRUE', scopeParams = null } = {}) {
+  const params = scopeParams ? [...scopeParams] : [from, to];
   let idCond = '';
-  if (ids) { params.push(ids); idCond = `AND po.id = ANY($3::uuid[])`; }
+  if (ids) { params.push(ids); idCond = `AND po.id = ANY($${params.length}::uuid[])`; }
   const { rows } = await db.query(`
     WITH po_k AS (
       -- Lệnh của kỳ: tạo trong kỳ, HOẶC tạo trước kỳ và đầu kỳ còn mở, HOẶC có sản lượng ghi trong kỳ (lệnh đã đóng — chỉ tính thực tế)

@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "migrate": "node scripts/migrate.js"
+    "migrate": "node scripts/migrate.js",
+    "test": "node scripts/reset-test-db.js && node scripts/run-tests.js",
+    "test:keep": "node scripts/run-tests.js",
+    "test:reset": "node scripts/reset-test-db.js"
   },
   "dependencies": {
     "compression": "^1.8.1",

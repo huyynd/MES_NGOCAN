@@ -471,9 +471,17 @@ const EMP_PER_PAGE = 12;
 
 // R-11: kiểm quyền ở component ngoài, phần thân (có hook) ở component con —
 // không gọi hook sau return sớm (đổi quyền giữa phiên không làm sập màn)
+// Q8 / S1-25 (chốt 2026-12-05 — xem D11): quyền của màn này phải KHỚP backend.
+// Trước đây màn chặn theo `reports.view` ("Báo cáo KPI") — SAI hai đường:
+//   • người được cấp đúng quyền "Hiệu suất nhân viên" (rep_employee.view) vẫn bị màn chặn;
+//   • nhân viên xưởng (tài khoản gắn linked_worker) bị chặn ở màn, nên nhánh "tự xem mình" mà
+//     backend làm sẵn KHÔNG dùng được trên web.
+const canSeeEmployeeReport = ({ isAdmin, can, user }) =>
+  isAdmin || can('rep_employee', 'view') || can('rep_director', 'view') || !!user?.linked_worker;
+
 export default function EmployeeReport(props) {
-  const { can, isAdmin } = usePerm();
-  if (!isAdmin && !can('reports', 'view')) return (
+  const perm = usePerm();
+  if (!canSeeEmployeeReport(perm)) return (
     <div className="flex items-center justify-center h-64 text-slate-400 text-sm">Bạn không có quyền xem báo cáo nhân viên.</div>
   );
   return <EmployeeReportBody {...props} />;
@@ -489,7 +497,12 @@ function EmployeeReportBody() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [empPage, setEmpPage] = useState(1);
 
-  const isManager = isAdmin || can('reports', 'view_all');
+  // Q8: "quản lý" = được cấp quyền xem hiệu suất nhân viên / báo cáo giám đốc. Người còn lại vào
+  // được màn này chỉ vì gắn công nhân (tự xem mình) → giữ bộ lọc gọn (tuần/tháng).
+  // Trước đây dùng can('reports', 'view_all') — hành động `view_all` KHÔNG tồn tại trong danh sách
+  // quyền của module `reports` (chỉ có view / export), nên isManager LUÔN false với mọi tài khoản
+  // không phải admin: quản lý có quyền vẫn bị mất bộ lọc khoảng ngày và bộ lọc đội/nhà máy.
+  const isManager = isAdmin || can('rep_employee', 'view') || can('rep_director', 'view');
 
   /* filters — mặc định 1 tháng gần nhất để mở màn là thấy số ngay */
   const [from, setFrom] = useState(monthStart());

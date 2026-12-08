@@ -7,14 +7,16 @@ const db = require('../db');
 const { upUnit } = require('./units');
 
 /**
- * findDependent(id, dependents)
+ * findDependent(id, dependents, conn)
+ *   conn: db (mặc định) hoặc client của transaction đang mở — truyền client để kiểm TRONG transaction
+ *         sau khi đã khóa dòng (xem S1-23).
  *   dependents: [{ sql, message }] — sql nhận $1 = id; trả ≥ 1 dòng nghĩa là ĐANG ĐƯỢC DÙNG → chặn xóa.
  *               message: chuỗi, hoặc hàm (rows) => chuỗi (để ghi rõ mã chứng từ / số tồn).
  * Trả về thông báo chặn đầu tiên, hoặc null nếu không vướng gì.
  */
-async function findDependent(id, dependents = []) {
+async function findDependent(id, dependents = [], conn = db) {
   for (const d of dependents) {
-    const { rows } = await db.query(d.sql, [id]);
+    const { rows } = await conn.query(d.sql, [id]);
     if (rows.length) return typeof d.message === 'function' ? d.message(rows) : d.message;
   }
   return null;
@@ -26,11 +28,12 @@ async function findDependent(id, dependents = []) {
  *   allow      : (tùy chọn) chỉ cho xóa khi status nằm trong đây (ngược lại đều chặn)
  *   message    : thông báo lỗi tùy biến
  *   dependents : (tùy chọn) kiểm phụ thuộc — xem findDependent
+ *   conn       : db (mặc định) hoặc client của transaction đang mở (kiểm sau khi đã khóa dòng — S1-23)
  * Trả về: { notFound } | { blocked, status, message } | { ok }
  */
 async function guardDelete(table, id, opts = {}) {
-  const { blocked = [], allow = null, message, statusCol = 'status', dependents = [] } = opts;
-  const r = await db.query(`SELECT ${statusCol} AS st FROM ${table} WHERE id = $1 AND is_deleted = FALSE`, [id]);
+  const { blocked = [], allow = null, message, statusCol = 'status', dependents = [], conn = db } = opts;
+  const r = await conn.query(`SELECT ${statusCol} AS st FROM ${table} WHERE id = $1 AND is_deleted = FALSE`, [id]);
   if (!r.rows.length) return { notFound: true };
   const st = r.rows[0].st;
   const isBlocked = allow ? !allow.includes(st) : blocked.includes(st);
@@ -40,7 +43,7 @@ async function guardDelete(table, id, opts = {}) {
       message: message || `Không thể xóa khi đang "${st}". Chỉ xóa được khi đã chuyển sang trạng thái kết thúc (Không hoạt động / Đã hủy / Ngừng). Vui lòng đổi trạng thái trước.`,
     };
   }
-  const dep = await findDependent(id, dependents);
+  const dep = await findDependent(id, dependents, conn);
   if (dep) return { blocked: true, status: st, message: dep };
   return { ok: true };
 }

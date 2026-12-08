@@ -3056,3 +3056,99 @@ CREATE TABLE IF NOT EXISTS public.sales_order_close_log (
 );
 CREATE INDEX IF NOT EXISTS idx_socl_order ON public.sales_order_close_log (sales_order_id, acted_at DESC);
 -- ---------------------------------------------------------------------
+-- ---------------------------------------------------------------------
+-- 43) BẮT ĐỔI MẬT KHẨU LẦN ĐẦU (S1-26)
+--   Tài khoản admin do ensureSeedAdmin tự tạo dùng mật khẩu mặc định nằm trong mã nguồn public,
+--   nên phải bắt đổi ngay lần đăng nhập đầu. Chốt chặn ở requireAuth (backend), không chỉ ẩn UI.
+--   TRUE = chưa đổi, mọi API nghiệp vụ trả 403 PASSWORD_CHANGE_REQUIRED cho tới khi đổi xong.
+--   Mặc định FALSE → dữ liệu cũ KHÔNG ai bị chặn ngoài ý muốn.
+--   Chỉ áp cho admin tự tạo; tài khoản do admin tạo cho nhân viên không bị bắt đổi (đã chốt 2026-12-02).
+--   Gỡ (chạy tay): ALTER TABLE public.users DROP COLUMN IF EXISTS must_change_password;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT FALSE;
+-- ---------------------------------------------------------------------
+-- ---------------------------------------------------------------------
+-- 44) NGOẠI LỆ CẮT THIẾU CUỘN (Q4 / S1-24 — chủ dự án chốt 2026-12-03: CHO PHÉP, GHI NGOẠI LỆ)
+--   Công đoạn Cắt trước đây bị "TẠM BỎ CHẶN": kho BTP chỉ có 300 kg cuộn mà nhập 500 kg bao bì thì
+--   hệ thống vẫn nhập đủ 500 kg và chỉ trừ 300 kg — 200 kg thành phẩm sinh ra từ không khí, tồn kho
+--   và giá thành đều lệch. Vết duy nhất là console.warn, MẤT khi khởi động lại máy chủ.
+--   Chốt: vẫn cho cắt (xưởng phải chạy được: sai số cân, cuộn nhập sau...), nhưng mỗi lần phải để
+--   lại vết tra được: cần bao nhiêu / có bao nhiêu / thiếu bao nhiêu, lệnh nào, ai làm, lúc nào.
+--   Ghi trong CÙNG transaction với lần nhập kho → nhập kho rollback thì không để lại vết rác.
+--   Gỡ (chạy tay): DROP TABLE public.production_cut_exceptions;
+CREATE TABLE IF NOT EXISTS public.production_cut_exceptions (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  production_order_id uuid NOT NULL REFERENCES public.production_orders(id) ON DELETE CASCADE,
+  task_id             uuid REFERENCES public.production_tasks(id) ON DELETE SET NULL,
+  roll_product_id     uuid NOT NULL REFERENCES public.products(id),   -- cuộn đáng ra phải trừ
+  output_product_id   uuid REFERENCES public.products(id),            -- bao bì nhập ra
+  spec_key            varchar(200),                                   -- thông số đang cắt (khớp 100%)
+  specs               jsonb NOT NULL DEFAULT '{}'::jsonb,
+  unit                varchar(30),
+  required_qty        numeric(14,2) NOT NULL CHECK (required_qty  >= 0), -- cần để cắt
+  available_qty       numeric(14,2) NOT NULL CHECK (available_qty >= 0), -- cuộn thực có ở BTP
+  shortage_qty        numeric(14,2) NOT NULL CHECK (shortage_qty  >  0), -- cần − có (chỉ ghi khi > 0)
+  created_by          uuid,
+  created_by_name     varchar(150),
+  created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_pce_order ON public.production_cut_exceptions (production_order_id);
+CREATE INDEX IF NOT EXISTS idx_pce_date  ON public.production_cut_exceptions (created_at DESC);
+--   Đơn vị viết hoa như mọi bảng khác (mục 33).
+DROP TRIGGER IF EXISTS unit_upper ON public.production_cut_exceptions;
+CREATE TRIGGER unit_upper BEFORE INSERT OR UPDATE OF unit ON public.production_cut_exceptions
+  FOR EACH ROW EXECUTE FUNCTION public.trg_unit_upper();
+-- ---------------------------------------------------------------------
+-- ---------------------------------------------------------------------
+-- 45) NHẬT KÝ ĐÓNG / HỦY ĐÓNG LỆNH SẢN XUẤT (Q3 / S1-22 — chủ dự án duyệt 2026-12-04)
+--   Trước đây: đóng lệnh ghi 5 cột cờ trên production_orders + 1 dòng production_closing_reviews;
+--   HỦY đóng đưa cả 5 cột về NULL và DELETE dòng duyệt → lệnh bị đóng rồi hủy KHÔNG còn dấu vết
+--   nào: không biết ai đóng, lúc nào, lý do gì, ai hủy. Mà hủy đóng làm ĐỔI SỐ báo cáo sản lượng
+--   của tháng đã chốt (chính API đang trả cảnh báo other_month về việc này).
+--   Bảng này CHỈ GHI THÊM: không UPDATE, không DELETE. Mỗi lần đóng/hủy đóng = 1 dòng, ghi trong
+--   CÙNG transaction với việc đóng/hủy → việc thành công thì chắc chắn có vết, rollback thì không
+--   để lại vết rác.
+--   review_snapshot: bản lưu ĐẦY ĐỦ dòng production_closing_reviews ngay TRƯỚC khi nó bị xóa.
+--   Lý do giữ DELETE ở bảng duyệt: 5 câu truy vấn màn chốt tháng LEFT JOIN bảng đó để biết
+--   "lệnh này đã quyết gì"; giữ lại dòng đã hủy sẽ hiện lệnh đã hủy đóng như vẫn còn quyết định
+--   "đóng". Bảng duyệt = trạng thái hiện tại, bảng này = lịch sử. Mỗi bảng một việc (xem D8).
+--   Gỡ (chạy tay): DROP TABLE public.production_closing_logs;
+CREATE TABLE IF NOT EXISTS public.production_closing_logs (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  production_order_id uuid NOT NULL REFERENCES public.production_orders(id) ON DELETE CASCADE,
+  order_code          varchar(50),                                    -- chép lại để đọc được cả khi lệnh bị xóa mềm
+  action              varchar(20) NOT NULL
+                        CHECK (action IN ('dong', 'huy_dong')),
+  close_reason        varchar(30),                                    -- lý do đóng (dòng huy_dong: lý do của lần đóng bị hủy)
+  close_note          text,
+  status_before       varchar(30),
+  status_after        varchar(30),
+  closed_at_before    timestamptz,                                    -- dòng huy_dong: lệnh đã đóng lúc nào
+  closed_by_name_before varchar(150),                                 -- dòng huy_dong: AI đã đóng (5 cột cờ sắp NULL)
+  affected_month      varchar(7),                                     -- tháng báo cáo bị ảnh hưởng, YYYY-MM
+  review_snapshot     jsonb NOT NULL DEFAULT '{}'::jsonb, -- bản lưu dòng duyệt trước khi xóa
+  created_by          uuid,
+  created_by_name     varchar(150),
+  created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_pcl_order ON public.production_closing_logs (production_order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pcl_date  ON public.production_closing_logs (created_at DESC);
+-- ---------------------------------------------------------------------
+-- ---------------------------------------------------------------------
+-- 46) BÙ 4 CỘT CHO NHẬT KÝ ĐÓNG ĐƠN HÀNG (chủ dự án chốt 2026-12-05 — xem D9)
+--   Bảng sales_order_close_log (mục 42) đã ghi mỗi lần đóng / "hủy hoàn thành" đơn, trong cùng
+--   transaction. Nhưng dòng 'reopen' chỉ giữ LÝ DO của lần đóng bị hủy, KHÔNG giữ AI đã đóng và
+--   ĐÓNG LÚC NÀO — mà reopen đưa closed_by_name / closed_at trên sales_orders về NULL, nên hai
+--   thông tin đó mất hẳn. Đúng thứ cần nhất khi tra. Bù 4 cột cho bằng production_closing_logs.
+--   TẤT CẢ cho NULL: dữ liệu cũ trên PRD không có 4 giá trị này, migration phải chịu được (luật 12).
+--   KHÔNG có affected_month: đã dò 2026-12-05, hủy hoàn thành đơn KHÔNG đổi số báo cáo tháng nào
+--     (báo cáo đơn lọc theo so.order_date, không đọc closed_at; unshipped_amount không báo cáo nào
+--     đọc; mọi chỗ đếm status='Hoàn thành' đều trên production_orders). Lý lẽ đầy đủ ở plan §4.
+--   Gỡ (chạy tay): ALTER TABLE public.sales_order_close_log
+--     DROP COLUMN closed_at_before, DROP COLUMN closed_by_name_before,
+--     DROP COLUMN status_before, DROP COLUMN status_after;
+ALTER TABLE public.sales_order_close_log
+  ADD COLUMN IF NOT EXISTS closed_at_before      timestamptz,   -- dòng reopen: đơn đã đóng lúc nào
+  ADD COLUMN IF NOT EXISTS closed_by_name_before varchar(150),  -- dòng reopen: AI đã đóng
+  ADD COLUMN IF NOT EXISTS status_before         varchar(30),
+  ADD COLUMN IF NOT EXISTS status_after          varchar(30);
+-- ---------------------------------------------------------------------

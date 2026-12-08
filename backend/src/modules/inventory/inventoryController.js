@@ -18,10 +18,14 @@ const NOT_DELETED = `p.is_deleted = FALSE AND COALESCE(l.is_deleted, FALSE) = FA
 
 // K-08: điều kiện phạm vi kho khi ĐỌC (alias w = warehouses). Lấy module kho đầu tiên user được xem.
 const INV_VIEW_MODULES = ['inventory', 'rep_inv', 'inv_adjust', 'inv_inbound', 'inv_outbound', 'inv_transfer'];
-function invViewScope(req) {
+// S1-20: BẮT BUỘC truyền `params` — mảng tham số của chính câu truy vấn. Hàm push tên kho vào đó và
+// trả về '$n' đúng vị trí, nên phải gọi SAU khi các tham số khác đã push (hoặc đồng bộ lại biến đếm).
+// Nhánh 1=0 / 1=1 không push gì (test datascope khóa điều này), nên vòng lặp dưới an toàn: chỉ
+// module ĐƯỢC CHỌN mới thêm tham số, và thêm đúng một lần vì gặp điều kiện khác 1=0 là dừng.
+function invViewScope(req, params) {
   let cond = '1=0';
   for (const mod of INV_VIEW_MODULES) {
-    cond = getDataScope(req, mod, 'view', { warehouseCol: 'w.name' });
+    cond = getDataScope(req, mod, 'view', { warehouseCol: 'w.name', params });
     if (cond !== '1=0') break;
   }
   return cond;
@@ -103,7 +107,7 @@ exports.tree = async (req, res) => {
     const { product_id, q } = req.query;
     if (product_id) { where.push(`s.product_id = $${i++}`); params.push(product_id); }
     if (q)          { where.push(`(p.product_name ILIKE $${i} OR p.product_code ILIKE $${i} OR s.lot_code ILIKE $${i})`); params.push(`%${q}%`); i++; }
-    where.push(`(${invViewScope(req)})`);
+    where.push(`(${invViewScope(req, params)})`); // S1-20: gọi SAU cùng — dưới đây không đánh $n nào nữa
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const { rows } = await db.query(`
@@ -142,7 +146,7 @@ exports.list = async (req, res) => {
     if (product_id)   { where.push(`s.product_id = $${i++}`); params.push(product_id); }
     if (warehouse_id) { where.push(`l.warehouse_id = $${i++}`); params.push(warehouse_id); }
     if (q)            { where.push(`(p.product_name ILIKE $${i} OR p.product_code ILIKE $${i})`); params.push(`%${q}%`); i++; }
-    where.push(`(${invViewScope(req)})`);
+    where.push(`(${invViewScope(req, params)})`); // S1-20: gọi SAU cùng — dưới đây không đánh $n nào nữa
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const { rows } = await db.query(`
@@ -172,8 +176,10 @@ exports.rolls = async (req, res) => {
     if (!isUuid(product_id) || !isUuid(location_id) || !lot_code || spec_key == null) {
       return res.status(400).json({ message: 'Thiếu hoặc sai sản phẩm / vị trí / lô.' });
     }
+    const okParams = [location_id];
+    const okScope = invViewScope(req, okParams); // S1-20: push vào $2 nếu có phạm vi kho
     const ok = (await db.query(
-      `SELECT 1 FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE l.id = $1 AND (${invViewScope(req)})`, [location_id])).rowCount;
+      `SELECT 1 FROM locations l JOIN warehouses w ON w.id = l.warehouse_id WHERE l.id = $1 AND (${okScope})`, okParams)).rowCount;
     if (!ok) return res.status(403).json({ message: 'Bạn không có quyền xem tồn kho của kho này.' });
     const data = await listRolls(db, { product_id, location_id, spec_key, lot_code: String(lot_code) });
     res.json({ data });
@@ -189,6 +195,7 @@ exports.stockDetail = async (req, res) => {
     let whCond;
     if (warehouse_id) { whCond = `l.warehouse_id = $${i++}`; params.push(warehouse_id); }
     else whCond = `l.warehouse_id IS NULL`;
+    const lineScope = invViewScope(req, params); // S1-20: gọi SAU khi whCond đã đánh $n của nó
     const lines = await db.query(`
       SELECT s.id, s.location_id, l.name AS location_name,
              s.specs, s.spec_key, s.lot_code, po.order_code AS lot_order_code,
@@ -198,12 +205,16 @@ exports.stockDetail = async (req, res) => {
       LEFT JOIN locations l ON l.id = s.location_id
       LEFT JOIN warehouses w ON w.id = l.warehouse_id
       LEFT JOIN production_orders po ON po.id = s.prod_order_id
-      WHERE s.product_id = $1 AND ${whCond} AND COALESCE(l.is_deleted, FALSE) = FALSE AND (${invViewScope(req)})
+      WHERE s.product_id = $1 AND ${whCond} AND COALESCE(l.is_deleted, FALSE) = FALSE AND (${lineScope})
       ORDER BY l.name NULLS FIRST, s.spec_key, s.lot_code`, params);
     const prod = (await db.query(`SELECT id, product_code, product_name, product_type FROM products WHERE id = $1`, [product_id])).rows[0];
     let warehouse = null;
-    if (warehouse_id) warehouse = (await db.query(
-      `SELECT w.id, w.name, w.status FROM warehouses w WHERE w.id = $1 AND (${invViewScope(req)})`, [warehouse_id])).rows[0] || null;
+    if (warehouse_id) {
+      const whParams = [warehouse_id];
+      const whScope = invViewScope(req, whParams); // S1-20: push vào $2 nếu có phạm vi kho
+      warehouse = (await db.query(
+        `SELECT w.id, w.name, w.status FROM warehouses w WHERE w.id = $1 AND (${whScope})`, whParams)).rows[0] || null;
+    }
     res.json({ product: prod, warehouse, lines: lines.rows });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy chi tiết tồn kho' }); }
 };
@@ -292,7 +303,7 @@ exports.deleteStockLine = async (req, res) => {
 // GET /api/inventory/transactions — lịch sử nhập/xuất/điều chỉnh
 exports.transactions = async (req, res) => {
   try {
-    const where = [`(${invViewScope(req)})`]; // K-08: chỉ lịch sử của kho trong phạm vi
+    const where = []; // K-08: chỉ lịch sử của kho trong phạm vi — điều kiện phạm vi thêm ở DƯỚI
     const params = []; let i = 1;
     const { product_id, trx_type, q, date_from, date_to, warehouse_id, note_prefix } = req.query;
     if (product_id) { where.push(`tr.product_id = $${i++}`); params.push(product_id); }
@@ -303,6 +314,8 @@ exports.transactions = async (req, res) => {
     if (date_to)    { where.push(`(tr.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $${i++}::date`); params.push(date_to); }
     if (warehouse_id) { where.push(`l.warehouse_id = $${i++}`); params.push(warehouse_id); }
     if (note_prefix) { where.push(`tr.note LIKE $${i++}`); params.push(`${String(note_prefix).replace(/[%_\\]/g, '\\$&')}%`); }
+    // S1-20: phạm vi kho thêm SAU CÙNG để $n của nó không chen vào giữa các tham số bộ lọc trên.
+    where.push(`(${invViewScope(req, params)})`); // K-08
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 300, 1), 2000);
     const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -464,8 +477,9 @@ exports.createOutboundSlip = async (req, res) => {
 // GET /api/outbound-slips?status= — danh sách phiếu (mặc định tất cả)
 exports.listOutboundSlips = async (req, res) => {
   try {
-    const where = [`(${invViewScope(req)})`]; const params = []; let i = 1; // K-08: phạm vi kho
+    const where = []; const params = []; let i = 1;
     if (req.query.status) { where.push(`s.status = $${i++}`); params.push(req.query.status); }
+    where.push(`(${invViewScope(req, params)})`); // K-08: phạm vi kho — S1-20: thêm SAU CÙNG
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const { rows } = await db.query(`
       SELECT s.*, po.order_code AS prod_order_code,
@@ -484,13 +498,15 @@ exports.listOutboundSlips = async (req, res) => {
 // GET /api/outbound-slips/:id — chi tiết phiếu + dòng + tồn kho hiện tại
 exports.getOutboundSlip = async (req, res) => {
   try {
+    const slipParams = [req.params.id];
+    const slipScope = invViewScope(req, slipParams); // S1-20: push vào $2 nếu có phạm vi kho
     const s = (await db.query(`
       SELECT s.*, po.order_code AS prod_order_code, w.name AS warehouse_name, l.name AS location_name
       FROM outbound_slips s
       LEFT JOIN production_orders po ON po.id = s.prod_order_id
       LEFT JOIN locations l ON l.id = s.location_id
       LEFT JOIN warehouses w ON w.id = l.warehouse_id
-      WHERE s.id = $1 AND (${invViewScope(req)})`, [req.params.id])).rows[0]; // K-08: ngoài phạm vi = không thấy
+      WHERE s.id = $1 AND (${slipScope})`, slipParams)).rows[0]; // K-08: ngoài phạm vi = không thấy
     if (!s) return res.status(404).json({ message: 'Không tìm thấy phiếu xuất' });
     // K-18: tồn hiện tại TẠI VỊ TRÍ XUẤT của phiếu (đúng lô / thông số nếu dòng có chỉ định), không phải tổng mọi kho
     const lines = (await db.query(`

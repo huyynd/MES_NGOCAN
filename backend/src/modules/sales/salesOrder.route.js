@@ -28,6 +28,8 @@ router.delete('/sales-orders/:id', requirePerm('orders:delete'), salesOrders.rem
 // thành" thì không — hai thao tác khác điều kiện nên không gộp vào một middleware.
 router.post('/sales-orders/:id/close', salesOrders.close);
 router.post('/sales-orders/:id/reopen', salesOrders.reopen);
+// Nhật ký đóng / "Hủy hoàn thành" của một đơn (D9) — chỉ đọc, quyền kiểm trong controller.
+router.get('/sales-orders/:id/close-log', salesOrders.closeLog);
 
 // Upload Excel
 router.post('/import/orders/preview', requirePerm('orders:create'), importCtrl.previewOrders);

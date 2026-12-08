@@ -102,6 +102,8 @@ export const auth = {
   login: (data) => http(`/auth/login`, body("POST", data)),
   me: () => http(`/auth/me`),
   logout: () => http(`/auth/logout`, { method: "POST" }),
+  // S1-26 — tự đổi mật khẩu của chính mình; đổi xong backend thu hồi phiên cũ → phải đăng nhập lại.
+  changePassword: (data) => http(`/auth/change-password`, body("POST", data)),
 };
 
 export const production = {
@@ -148,6 +150,8 @@ export const production = {
   closePreview: (id) => http(`/production-orders/${id}/close-preview`),
   close: (id, data) => http(`/production-orders/${id}/close`, body("POST", data)),
   reopen: (id) => http(`/production-orders/${id}/reopen`, body("POST", {})),
+  // Q3 / S1-22 — nhật ký đóng / hủy đóng của một lệnh. Chỉ đọc; không có đường sửa hay xoá.
+  closingLog: (id) => http(`/production-orders/${id}/closing-log`),
 };
 
 export const planning = {
@@ -223,6 +227,7 @@ export const salesOrders = {
   // Đóng đơn giao thiếu / "Hủy hoàn thành" đơn (quyền production.close_period)
   close: (id, data) => http(`/sales-orders/${id}/close`, body("POST", data)),
   reopen: (id, data = {}) => http(`/sales-orders/${id}/reopen`, body("POST", data)),
+  closeLog: (id) => http(`/sales-orders/${id}/close-log`),
   previewExcel: (rows) => http(`/import/orders/preview`, body("POST", { rows })),
   confirmExcel: (rows) => http(`/import/orders/confirm`, body("POST", { rows })),
 };
