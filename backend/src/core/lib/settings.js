@@ -20,12 +20,19 @@ const DEFS = {
   near_min_percent:    { group: 'Kho',        label: '"Gần định mức" khi tồn dưới (% tồn tối thiểu)', type: 'number', min: 100, max: 1000, def: 120 },
   debt_bad_days:       { group: 'Công nợ',    label: 'Nợ xấu khi quá hạn (ngày)', type: 'int', min: 1, max: 3650, def: 30 },
   debt_limit_amount:   { group: 'Công nợ',    label: 'Hạn mức nợ chặn lập phiếu giao (đ)', type: 'number', min: 0, max: 1e13, def: 300000000 },
-  company_name:        { group: 'Công ty (in trên phiếu)', label: 'Tên công ty', type: 'text', max: 200, def: 'CÔNG TY TNHH THƯƠNG MẠI SẢN XUẤT XNK BAO BÌ NGỌC AN THƯ' },
-  company_tax:         { group: 'Công ty (in trên phiếu)', label: 'Mã số thuế', type: 'text', max: 30, def: '0318115683' },
-  company_address:     { group: 'Công ty (in trên phiếu)', label: 'Địa chỉ', type: 'text', max: 300, def: '119/1 Đường Đỗ Mười,Tổ 4,Khu Phố 1, Phường Thới An, Thành phố Hồ Chí Minh, Việt Nam' },
-  company_phone:       { group: 'Công ty (in trên phiếu)', label: 'Điện thoại', type: 'text', max: 50, def: '035 909 2252 - 0911115986' },
-  company_bank:        { group: 'Công ty (in trên phiếu)', label: 'Tài khoản ngân hàng', type: 'text', max: 300, def: '938381486  Ngân Hàng TMCP Quân Đội (MB Bank) - CN Phú Nhuận' },
-  company_email:       { group: 'Công ty (in trên phiếu)', label: 'Email', type: 'text', max: 200, def: 'baobingocanthu1991@gmail.com' },
+  // P2-10: thông tin công ty KHÔNG gõ cứng trong code (lõi không biết khách là ai) — mặc định RỖNG, điền
+  // ở "Cài đặt hệ thống" khi triển khai. CSDL đã có dữ liệu trước P2-10 được chép giá trị cũ ở migration
+  // mục 49 (không ghi đè nếu admin đã sửa) → phiếu in trên PRD không đổi.
+  company_name:        { group: 'Công ty (in trên phiếu)', label: 'Tên công ty', type: 'text', max: 200, def: '' },
+  company_tax:         { group: 'Công ty (in trên phiếu)', label: 'Mã số thuế', type: 'text', max: 30, def: '' },
+  company_address:     { group: 'Công ty (in trên phiếu)', label: 'Địa chỉ', type: 'text', max: 300, def: '' },
+  company_phone:       { group: 'Công ty (in trên phiếu)', label: 'Điện thoại', type: 'text', max: 50, def: '' },
+  company_bank:        { group: 'Công ty (in trên phiếu)', label: 'Tài khoản ngân hàng', type: 'text', max: 300, def: '' },
+  company_email:       { group: 'Công ty (in trên phiếu)', label: 'Email', type: 'text', max: 200, def: '' },
+  // P2-09: bật/tắt extension. MẶC ĐỊNH 1 = BẬT → chưa ai chỉnh thì như cũ. Đọc mỗi request (extensions/registry)
+  // nên đổi có hiệu lực ngay. KHÔNG có khóa cho film-bag: tắt nó thì Thổi/Cắt không ghi kho (D20).
+  ext_plastic_recycling: { group: 'Module mở rộng', label: 'Bật module Tái chế nhựa (1 = bật, 0 = tắt)', type: 'int', min: 0, max: 1, def: 1,
+                         hint: 'Tắt thì menu Tái chế ẩn và API tái chế trả 404. Dữ liệu tái chế KHÔNG bị xóa — bật lại là thấy đủ.' },
 };
 
 // Đọc toàn bộ cài đặt đã khai báo (trộn giá trị lưu trong DB với mặc định)

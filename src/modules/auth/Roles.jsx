@@ -4,6 +4,7 @@ import { ListHeader, DataTable, Section, useSaving, useRemembered, DialogBehavio
 import { roles, users } from "../../mesApi.js";
 import { toast, inputCls, statusClass } from "../../ui.js";
 import { PermissionEditor } from "./PermissionEditor.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 function RoleForm({ record, onBack, onSaved }) {
   const isEdit = !!record?.id;
@@ -111,7 +112,7 @@ export default function RolesModule() {
   };
 
   const handleDeleteRole = async (r) => {
-    if (!confirm(`Bạn có chắc muốn xóa vai trò "${r.name}"?`)) return;
+    if (!(await confirmDialog(`Bạn có chắc muốn xóa vai trò "${r.name}"?`))) return;
     try {
       await roles.remove(r.id);
       toast.success("Đã xóa vai trò");

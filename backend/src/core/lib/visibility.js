@@ -35,4 +35,39 @@ function hideCustomerContact(req, res, next) {
   next();
 }
 
-module.exports = { canViewCustomerContact, hideCustomerContact, CONTACT_FIELDS };
+// ── Nhân viên (P2-16, 2026-12-08) ───────────────────────────────────────────
+// Danh mục nhân viên ĐỌC ĐỂ MỞ (dropdown phân công, app mobile) — nhưng SỐ ĐIỆN THOẠI chỉ cho người
+// được xem danh mục Nhân viên (md_employees:view; admin luôn được).
+// Ẩn ở CẢ HAI chỗ: trường trả về (hideEmployeePhone) VÀ cột tìm kiếm (employeeHiddenSearchCols) —
+// chỉ ẩn trường trả về thì vẫn DÒ được số máy bằng ?q=0909… hoặc ?phone=0909….
+const EMPLOYEE_PRIVATE_FIELDS = ['phone'];
+const canViewEmployeePhone = (req) => hasAppPerm(req, 'md_employees', 'view');
+
+function hideEmployeePhone(req, res, next) {
+  if (canViewEmployeePhone(req)) return next();
+  const strip = (r) => {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
+    const out = { ...r };
+    for (const f of EMPLOYEE_PRIVATE_FIELDS) if (f in out) out[f] = null;
+    return out;
+  };
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode >= 400 || !body || typeof body !== 'object') return json(body);
+    const s = (v) => (Array.isArray(v) ? v.map(strip) : strip(v));
+    if ('data' in body) return json({ ...body, data: s(body.data) });
+    return json(s(body));
+  };
+  next();
+}
+
+/** Cột KHÔNG được dùng để tìm kiếm với người này (genericCrud: hiddenSearchCols). */
+const employeeHiddenSearchCols = (req) => (canViewEmployeePhone(req) ? [] : EMPLOYEE_PRIVATE_FIELDS);
+// Khách hàng — cùng lỗ (phát hiện khi làm P2-16, chủ dự án bảo sửa luôn 2026-12-08): liên hệ đã ẩn khi
+// trả về (hideCustomerContact) nhưng vẫn tìm được theo SĐT → dò ra số. Bỏ mọi trường liên hệ khỏi tìm kiếm.
+const customerHiddenSearchCols = (req) => (canViewCustomerContact(req) ? [] : CONTACT_FIELDS);
+
+module.exports = {
+  canViewCustomerContact, hideCustomerContact, CONTACT_FIELDS,
+  canViewEmployeePhone, hideEmployeePhone, employeeHiddenSearchCols, customerHiddenSearchCols,
+};

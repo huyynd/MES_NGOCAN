@@ -9,8 +9,22 @@ const { execFileSync } = require('child_process');
 // Bộ test dùng NHIỀU DB: file nào đặt `process.env.TEST_PGDATABASE` thì theo tên đó,
 // còn lại theo mặc định của tests/helpers/db.js. Phải dựng lại HẾT, nếu không DB bị bỏ sót
 // vẫn mang dữ liệu lần chạy trước (đã từng gây lỗi trùng mã đơn / mã khách).
-// Kiểm lại danh sách: grep -rho "TEST_PGDATABASE = process.env.TEST_PGDATABASE || '[a-z_]*'" tests/*.test.js
-const TEST_DBS = ['mes_test_hr', 'mes_test_rolls'];
+//
+// 2026-12-08: danh sách trước đây GÕ CỨNG ['mes_test_hr', 'mes_test_rolls'] và phải nhớ cập nhật
+// tay. Đã bị sót 3 DB (mes_test_so_closelog, mes_test_report_perm, mes_test_schema_idx) — chúng
+// KHÔNG BAO GIỜ được dựng lại sạch, mang dữ liệu/cấu trúc từ lượt trước. Nay TỰ QUÉT tests/*.test.js
+// để lấy tên, nên thêm file test dùng DB riêng là tự được dựng lại, không ai phải nhớ.
+const fs = require('fs');
+const DEFAULT_DB = 'mes_test_hr';   // mặc định của tests/helpers/db.js khi file test không tự đặt tên
+const TESTS_DIR = path.join(__dirname, '../tests');
+const TEST_DBS = [...new Set([
+  DEFAULT_DB,
+  ...fs.readdirSync(TESTS_DIR).filter((f) => f.endsWith('.test.js')).flatMap((f) => {
+    const m = fs.readFileSync(path.join(TESTS_DIR, f), 'utf8')
+      .match(/TEST_PGDATABASE\s*=\s*process\.env\.TEST_PGDATABASE\s*\|\|\s*'([a-z0-9_]+)'/);
+    return m ? [m[1]] : [];
+  }),
+])].sort();
 
 delete process.env.DATABASE_URL;
 delete process.env.PGDATABASE; // tránh .env trỏ vào DB thật

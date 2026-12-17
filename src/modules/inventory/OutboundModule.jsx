@@ -6,6 +6,7 @@ import { usePerm } from "../../perm.jsx";
 import { inputCls, fmt, fmtDate, toast, todayYmd, fmtDateTime } from "../../ui.js";
 import { defaultRange, TrxRange, byColumn } from "./trxHistory.jsx";
 import { specKeyLabel } from "../../specs.js";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 const Field = ({ label, required, children }) => (
   <div>
@@ -336,7 +337,7 @@ function PendingSlips({ canConfirm, onConfirmed }) {
   };
 
   const confirm = async (s) => {
-    if (!window.confirm(`Xác nhận xuất kho phiếu ${s.slip_code}? Thao tác này sẽ TRỪ TỒN KHO.`)) return;
+    if (!(await confirmDialog(`Xác nhận xuất kho phiếu ${s.slip_code}? Thao tác này sẽ TRỪ TỒN KHO.`))) return;
     setBusy(true);
     try {
       const r = await inventory.confirmOutboundSlip(s.id);
@@ -348,7 +349,7 @@ function PendingSlips({ canConfirm, onConfirmed }) {
   };
 
   const cancel = async (s) => {
-    if (!window.confirm(`Hủy phiếu ${s.slip_code}? Lệnh sản xuất nguồn sẽ được mở khóa để yêu cầu lại.`)) return;
+    if (!(await confirmDialog(`Hủy phiếu ${s.slip_code}? Lệnh sản xuất nguồn sẽ được mở khóa để yêu cầu lại.`))) return;
     setBusy(true);
     try {
       const r = await inventory.cancelOutboundSlip(s.id);
@@ -466,7 +467,7 @@ function OutboundHistory() {
 
   // Đảo phiếu xác nhận nhầm (Admin) — phiếu giao hàng dùng "Khách trả hàng", server từ chối
   const reverse = async (code) => {
-    if (!window.confirm(`Đảo phiếu ${code}?\nToàn bộ hàng của phiếu (mọi dòng) sẽ nhập lại kho, đúng lô và thông số. Chỉ dùng khi xác nhận nhầm, hàng chưa rời kho.`)) return;
+    if (!(await confirmDialog(`Đảo phiếu ${code}?\nToàn bộ hàng của phiếu (mọi dòng) sẽ nhập lại kho, đúng lô và thông số. Chỉ dùng khi xác nhận nhầm, hàng chưa rời kho.`))) return;
     try { const r = await inventory.reverseOutboundSlip(code); toast.success(r.message); await load(); }
     catch (e) { toast.error(e.message); }
   };

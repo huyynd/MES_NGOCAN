@@ -9,6 +9,7 @@ import { usePerm } from "../../perm.jsx";
 import { inputCls, fmt, fmtDate, statusClass, toast, todayYmd } from "../../ui.js";
 import { PageHeader, Section, ListHeader, DataTable, SearchSelect, DateInput } from "../../components.jsx";
 import { MoneyInput, DebtBanner, LevelBadge, vnd } from "./debtUi.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 const today = todayYmd; // ngày theo giờ VN (không dùng toISOString — lệch 1 ngày trước 7h sáng)
 const METHODS = ["Chuyển khoản", "Tiền mặt"];
@@ -78,11 +79,11 @@ function ReceiptForm({ lookups, id, onBack, onSaved }) {
     if (!f.pay_date) return toast.error("Nhập ngày thanh toán");
     if (isNew && !(Number(f.amount) > 0)) return toast.error("Nhập số tiền thanh toán lớn hơn 0");
     if (f.pay_date > todayYmd()) return toast.error("Ngày thanh toán không được sau hôm nay");
-    if (isNew && infoErr && !confirm("Chưa tải được công nợ của khách — không kiểm được số tiền có vượt nợ hay không.\nVẫn lưu?")) return;
+    if (isNew && infoErr && !(await confirmDialog("Chưa tải được công nợ của khách — không kiểm được số tiền có vượt nợ hay không.\nVẫn lưu?"))) return;
     // C1: số tiền vượt số khách đang nợ → phần dư thành tiền trả trước. Xác nhận lại để tránh gõ nhầm thừa số 0.
     if (isNew && info && Number(f.amount) > (Number(info.debt) || 0)) {
       const extra = Number(f.amount) - (Number(info.debt) || 0);
-      if (!confirm(`Số tiền ${vnd(f.amount)} đ LỚN HƠN số khách đang nợ (${vnd(info.debt || 0)} đ).\nPhần dư ${vnd(extra)} đ sẽ giữ làm tiền trả trước.\n\nKiểm tra lại số tiền — tiếp tục lưu?`)) return;
+      if (!(await confirmDialog(`Số tiền ${vnd(f.amount)} đ LỚN HƠN số khách đang nợ (${vnd(info.debt || 0)} đ).\nPhần dư ${vnd(extra)} đ sẽ giữ làm tiền trả trước.\n\nKiểm tra lại số tiền — tiếp tục lưu?`))) return;
     }
     setBusy(true);
     try {

@@ -158,6 +158,133 @@
 - **Cổng kiểm chứng đã làm đúng việc của nó:** cả bộ xanh 411/411 hai lượt mà race riêng vẫn 6/20 đỏ. Nếu chỉ chạy cả bộ rồi báo xong thì đã giao một test chập chờn mới. **Test chập chờn phải đo bằng nhiều lượt chạy RIÊNG file đó.**
 - **Một test chập chờn có thể là lỗi nghiệp vụ thật đang bị che**, không phải "test hay đỏ" — đó là bài học gốc của cả đợt này.
 
+### D15 — P2-01: bỏ 15 index trùng
+- **Ngày:** 2026-12-08. Plan `docs/ai/plans/2026-12-08-p2-01-bo-index-trung.md` (chủ dự án duyệt).
+- **Đã làm:** 14 nhóm / 15 index thừa (audit 08 §2), mỗi bản thừa **giống hệt** bản giữ (cùng bảng, cùng một cột, btree, không WHERE, không UNIQUE) → không đổi kết quả truy vấn nào. Giữ bản ở schema nền.
+- **Cái bẫy đã tránh:** trên DB đã có, `migrate.js` chạy lại khối POST-MIGRATION **mỗi lần deploy**. Nếu chỉ thêm DROP mà để nguyên dòng `CREATE INDEX IF NOT EXISTS` của bản thừa ở mục 8 thì mỗi lần deploy sẽ **dựng lại rồi xóa** index — vô ích, khóa bảng. Nên: gỡ 16 dòng CREATE (thay bằng ghi chú, theo đúng tiền lệ mục 37 / `idx_pt_production_order`) + mục **47** mới.
+- **Mục 47 CREATE bản giữ TRƯỚC rồi mới DROP bản thừa** — phòng DB dựng từ lịch sử khác mà thiếu bản giữ: xóa mù sẽ làm bảng mất hẳn index trên cột đó. Idempotent.
+- **Đã kiểm chứng:** 6 test `backend/tests/schema.indexes.test.js` (DB riêng `mes_test_schema_idx`): truy vấn `pg_index` **tổng quát** (bắt cả trùng phát sinh sau này) trên DB dựng mới; đủ 14 bản giữ; áp POST-MIGRATION 2 lần; DB cũ còn bản trùng → dọn sạch; DB cũ thiếu bản giữ → tạo lại bản giữ; và kiểm tĩnh schema không còn dòng CREATE của bản thừa. `npm test` **417/417** xanh 2 lượt. Kiểm ngược 2 chiều: thêm lại dòng CREATE thừa → đỏ; bỏ một DROP → đỏ.
+- **Hai lỗi tự bắt được khi kiểm ngược:**
+  1. Test tĩnh viết bằng template literal → `s` thành chữ "s", `` thành ký tự backspace → regex **không bao giờ khớp**, test xanh vô nghĩa. Lại đúng họ "lưới rỗng" (D12, D14). Kiểm ngược lộ ra; đã sửa.
+  2. **`scripts/reset-test-db.js` gõ cứng 2 DB** (`mes_test_hr`, `mes_test_rolls`) → 3 DB test của các phiên trước (`mes_test_so_closelog`, `mes_test_report_perm`) và DB mới **không bao giờ được dựng lại sạch**, mang dữ liệu/cấu trúc từ lượt trước. Đã đổi sang **tự quét** `tests/*.test.js` — thêm file test dùng DB riêng là tự được dựng lại.
+- **Rollback:** `CREATE INDEX IF NOT EXISTS` lại 15 bản thừa theo cặp bảng/cột ở mục 47; hoặc `git revert` rồi deploy.
+
+### D16 — Không làm nhãn barcode / QR → bỏ phần index `task_code` của P2-02
+- **Ngày:** 2026-12-08. **Chốt:** phần barcode dán nhãn **không làm**.
+- **Hệ quả:** P2-02 có hai phần. Phần index `production_tasks(task_code)` được đề xuất với lý do *"quét QR tra lô theo mã, gọi thường xuyên"* → **không còn lý do, BỎ**. Câu kiểm mã lô trùng trên PRD không cần chạy nữa. Phần `inventory_transactions(created_at)` **vẫn làm**, đi cùng P2-03 (lọc ngày lịch sử kho), không liên quan barcode.
+- **Không xóa code** tra lô theo mã (`/production/task-by-code/:code`) — vẫn nằm đó, đã áp phạm vi dữ liệu ở S1-21, để sau này làm nhãn thì dùng lại.
+
+### D17 — P2-03: lọc ngày lịch sử kho dạng khoảng + index `created_at`
+- **Ngày:** 2026-12-08. Plan `docs/ai/plans/2026-12-08-p2-03-loc-ngay-lich-su-kho.md`. Gộp luôn phần còn lại của P2-02.
+- **Hiện trạng đã sửa:** `inventoryController.js` lọc `(tr.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $n::date` — **ép kiểu cột** trước khi so nên Postgres không dùng được index, quét toàn bảng `inventory_transactions` (bảng lớn nhanh nhất). Là chỗ duy nhất trong code lọc kiểu này.
+- **Đã làm:** so **dạng khoảng** trên chính cột: `created_at >= 00:00 giờ VN ngày đầu` và `< 00:00 giờ VN ngày SAU ngày cuối`. Hai mốc là hàm dùng chung `vnDayStart` / `vnDayEnd` ở `core/lib/dates.js` (luật 10). Mục **48**: `idx_itx_created_at (created_at DESC)` — phục vụ cả lọc ngày lẫn `ORDER BY created_at DESC`.
+- **Kết quả giống hệt cũ** — có test khóa đúng các mốc sát nửa đêm giờ VN (23:59 hôm trước, 00:00, 23:30, 00:30 hôm sau = 17:30 UTC hôm trước).
+- **PHÁT HIỆN QUAN TRỌNG: Postgres ở máy dev đặt `TimeZone = Asia/Bangkok`** (cũng UTC+7). Nên code **quên** đổi giờ VN vẫn ra đúng trên máy này, và test qua API **không bắt được** — đã kiểm ngược: bỏ đổi giờ mà test API vẫn xanh. PRD có thể đặt UTC → lệch 7 tiếng. Đã thêm test chạy chính điều kiện lọc dưới `SET LOCAL TimeZone` = UTC / +07 / New York, kết quả phải y hệt; kiểm ngược lại thì bắt được.
+  **Hệ quả rộng hơn (chưa làm, để chủ dự án biết):** mọi test liên quan ngày giờ ở máy này đều có thể đang "xanh nhờ máy chủ cũng +07". Chỗ nào trong code dựa vào múi giờ máy chủ thay vì ghi rõ `'Asia/Ho_Chi_Minh'` thì trên PRD đặt UTC sẽ lệch, mà test không báo.
+- **Đã kiểm chứng:** 7 test `backend/tests/inventory.dateRange.test.js` (gồm EXPLAIN chứng minh điều kiện mới **dùng được index**, có đối chứng cách cũ không dùng được). `npm test` **424/424** xanh 2 lượt. Kiểm ngược: bỏ đổi giờ VN → đỏ; quên cộng 1 ngày ở mốc cuối → 4 đỏ.
+- **Rollback:** `git revert`; `DROP INDEX IF EXISTS idx_itx_created_at`.
+
+### D18 — P2-05: test luật phụ thuộc giữa các tầng
+- **Ngày:** 2026-12-08. Test `backend/tests/architecture.test.js` — chỉ đọc mã nguồn, không cần DB. Quét `require` / `import` / `import()` ở cả backend (`backend/src`) và web (`src`).
+- **Luật kiểm** (đúng nguyên văn `docs/specs/00-target-architecture.md` §2, không đặt thêm): `core/` không gọi `modules/` / `extensions/`; `modules/` không `require` `extensions/`; `modules/` không gọi thẳng module khác. File gốc (`routes.js`, màn khung web) là nơi lắp ráp, được gọi module.
+- **Code hiện tại vi phạm 5 chỗ — ghi thành "NỢ ĐÃ BIẾT" kèm lý do, KHÔNG sửa vội trong P2-05** (nghiệm thu là "pass trên code hiện tại"):
+  1–2. **`core/requireAuth.js` → `modules/auth`** (authController, roleController): cửa xác thực của **mọi API** dùng `decodeToken` / `isSessionActive` / `calculateEffectivePermissions` nằm trong controller của auth. **Đây là vi phạm luật cứng duy nhất** (core gọi lên). Sửa = dời các hàm đó xuống `core/` — **chạm bảo mật, cần plan riêng.**
+  3. `modules/inventory` → `modules/production/materialGate` — nên dời `materialGate` xuống `core/lib`.
+  4. `modules/masterData/masterData.route.js` → `productionController` — xem lại khi tách ở P2-07.
+  5. Web: `modules/sales/Orders.jsx` → `modules/production/closing.jsx` — `closing.jsx` là phần dùng chung Sản xuất + Kinh doanh, nên dời ra chỗ dùng chung.
+- **Test đỏ khi:** (a) có vi phạm MỚI ngoài danh sách nợ; (b) một mục nợ đã được sửa mà chưa xóa khỏi danh sách — để danh sách luôn đúng sự thật (sẽ nhắc khi tách code ở P2-07). Câu báo lỗi dặn **đừng thêm vào danh sách nợ trừ khi đã hỏi chủ dự án**.
+- **Có test riêng cho CHÍNH BỘ QUÉT** (đủ kiểu import, thấy được >50 cạnh modules→core thật) — vì kiểm ngược đã chứng minh: khi bộ quét hỏng, test "không có vi phạm mới" **vẫn XANH** (không thấy gì thì không thấy vi phạm) — đúng họ "lưới rỗng", lần thứ 5. Chỉ test tự kiểm bộ quét bắt được.
+- **Đã kiểm chứng:** 5 test; `npm test` **429/429** xanh 2 lượt. Kiểm ngược 3 kiểu: thêm vi phạm mới (core → sales) → đỏ; "sửa" một mục nợ → đỏ (danh sách sai sự thật); làm hỏng bộ quét → 3 test đỏ.
+- **LƯU Ý:** file test nằm trong `backend/tests/` nên theo D3 / `.gitignore` **chỉ ở máy này, không lên GitHub** — lưới chặn cho P2-07 chỉ chạy trên máy này.
+
+### D19 — P2-07: tách `productionController.js` (1.762 dòng) thành 9 file, giữ nguyên hành vi
+- **Ngày:** 2026-12-08. Plan `docs/ai/plans/2026-12-08-p2-07-tach-production-controller.md`.
+- **Đã làm:** dời **nguyên văn** từng hàm sang 9 file cùng thư mục, mỗi file ≤ 350 dòng:
+  `orderReadService` (112) · `orderService` (326) · `orderRecompute` (85) · `scheduleService` (146) · `taskService` (310) · `taskCompletionService` (220) · `stockPostingService` (239) · `materialPlanService` (202) · `materialIssueService` (220).
+  `productionController.js` còn **45 dòng**, làm **mặt tiền** xuất lại đúng 30 tên cũ → 4 file đang gọi vào nó và 2 file test **không sửa gì**. Lộ trình gợi ý 4 file (`orderService` / `taskService` / `materialService` / `stockPostingService`) nhưng với giới hạn 350 dòng thì phải chia nhỏ hơn.
+- **Chỉ DỜI, không SỬA — bằng chứng:** tách bằng script cắt theo ranh giới hàm (không chép tay 1.700 dòng); script tự so toàn bộ dòng trước/sau và dừng nếu có dòng rơi hay nhân đôi. Mặt tiền xuất ra **giống hệt trước**: 30 tên, cùng kiểu, cùng số tham số, `SELECT_JOIN` cùng độ dài.
+- **Kiểm thiếu `require`** (lỗi chỉ lộ khi đúng nhánh đó chạy — test có thể không đi qua): quét mọi tên cấp cao nhất của file gốc xuất hiện ở đâu trong file mới mà không khai báo → chỉ 2 chỗ, đều nằm trong **chú thích**. Đồ thị require giữa các file mới **không có vòng** (vòng trong CommonJS làm hàm nạp ra `undefined` âm thầm). Có một `require('./closingController')` nằm **trong thân hàm** `reopenTask` — y như bản gốc, chạy lúc gọi, không tạo vòng lúc nạp.
+- **Đã kiểm chứng:** `npm test` **429/429** xanh 2 lượt (lượt 1 và 3). Lượt 2 có `nvl.review1.api.test.js` đỏ **ở cấp file** — đã xác minh bằng `crash.log`: mã thoát `0xC0000409` (Node tự abort trước khi test nào chạy) = lỗi hạ tầng đã chốt để nguyên; chạy riêng file đó 5/5 lần xanh. Test kiến trúc (P2-05) vẫn xanh.
+- **Thêm hàm mới:** viết vào file `*Service.js` phù hợp rồi xuất lại ở mặt tiền.
+
+### D20 — P2-08: ghi kho Thổi/Cắt ra extension `film-bag` qua điểm mở rộng
+- **Ngày:** 2026-12-08. Plan `docs/ai/plans/2026-12-08-p2-08-film-bag-extension.md`.
+- **Đã làm:** `core/hooks.js` (mới) — điểm mở rộng, **tên hook cố định**; lõi chỉ gọi vào đây, không `require` extensions/. `extensions/registry.js` (mới) — extension đang bật, **gõ cứng `['film-bag']`** (bật/tắt theo cấu hình là P2-09). `extensions/film-bag/` (mới) — nhánh Thổi/Cắt **dời nguyên văn** bằng script có kiểm không rơi dòng; chỉ đổi vỏ `return bail(400, X)` → `return { block: X }` để lõi tự ROLLBACK + trả 400 như cũ. Nạp registry ở `src/routes.js` (nơi lắp ráp).
+- **Lõi không còn rẽ nhánh 'Thổi'/'Cắt' trong luồng ghi kho** (nghiệm thu lộ trình): `postTaskStock` chỉ gọi hook; không extension nào nhận → trả 0 — **đúng y** nhánh "công đoạn khác" có sẵn (hành vi trung tính spec §4).
+- **Quyết định kỹ thuật tự chốt — dời CẢ chiều ngược** (hoàn kho khi "Hủy hoàn thành" dòng trong `reopenTask`), không chỉ `postTaskStock` như lộ trình ghi. Lý do: chỉ dời chiều xuôi thì khi tắt extension (P2-09), lõi không ghi kho nhưng **vẫn đảo kho Thổi/Cắt khi hủy hoàn thành** → trừ số hàng chưa từng nhập. → thêm hook thứ hai `production.stepReopened` (đã ghi vào spec §4).
+- **Chốt an toàn:** chưa nạp registry mà gọi hook → **báo lỗi**, không lặng lẽ chạy trung tính (lặng lẽ = không ghi kho mà không ai biết). Tên hook lạ khi đăng ký → báo lỗi ngay.
+- Hàm trợ giúp cuộn/vị trí (`locOf`, `resolveBlowOutput`, `resolveCutRollProduct`, `getRollProductId`) **để nguyên** ở `stockPostingService`, extension gọi xuống (`extensions → modules` hợp lệ) — dời khi làm routing (P3-02). Dọn 27 import không còn dùng ở 2 file lõi.
+- **Ngoài phạm vi** (còn chuỗi Thổi/Cắt nhưng không thuộc luồng ghi kho): thứ tự xếp dòng `stageRank`, `orderReadService`, `taskService`, `planningController`, `rollAvailability` → P3-02.
+- **Đã kiểm chứng:** 7 test mới `backend/tests/extensions.hooks.test.js` (RED trước 7 đỏ; test trung tính có đối chứng: có film-bag thì cùng dòng Thổi nhập đủ 50 kg). **61 test kho có sẵn KHÔNG sửa dòng nào vẫn xanh** (rolls.*, cut.shortage) — gồm đường hoàn kho + các câu chặn + kiểm tồn sau khi bị chặn. Test kiến trúc xanh. `npm test` **436/436** xanh 2 lượt; build xanh. Kiểm ngược: lõi bỏ qua câu chặn của extension → 6 đỏ; extension không nhận ghi kho → 14 đỏ.
+- **Không đổi CSDL — không cần migrate.**
+- **Khi làm P2-09:** nếu chuyển registry sang đọc cấu hình, **film-bag không được tắt mặc định** — tắt nó thì Thổi/Cắt không ghi kho.
+
+### D21 — P2-09: module Tái chế thành extension `plastic-recycling`, bật/tắt bằng cấu hình
+- **Ngày:** 2026-12-08. Plan `docs/ai/plans/2026-12-08-p2-09-plastic-recycling-extension.md`.
+- **Đã làm:** backend `modules/recycling/` → `extensions/plastic-recycling/`; web `src/modules/production/RecyclingModule.jsx` → `src/extensions/plastic-recycling/` (cả hai bằng `git mv`, giữ lịch sử; cùng độ sâu nên đường dẫn import không đổi). Module vốn **khép kín** (chỉ dùng `core/`, không ai dùng ngược) nên dời không kéo theo gì.
+- **Công tắc:** khóa `ext_plastic_recycling` trong `DEFS` (`core/lib/settings.js`) — kiểu `int` 0/1 (màn "Cài đặt hệ thống" đã hỗ trợ `int`, tự hiện ô ở nhóm "Module mở rộng", tự kiểm khoảng 0–1), **mặc định 1 = BẬT** → chưa ai chỉnh thì như cũ. Web nhận qua `/lookups` sẵn có.
+- **Backend:** `extensions/registry.js` gắn route extension (đúng chỗ cũ, **sau** `requireAuth`) qua một cổng: đường dẫn không phải `/recycling…` → bỏ qua ngay, **không truy vấn DB**; đúng `/recycling…` mà đang tắt → bỏ qua cả router → **404**. Đọc cấu hình **mỗi request** (dùng `getAppSettings` sẵn có) → **đổi có hiệu lực ngay, không cần khởi động lại**.
+- **Web:** `src/extensions/registry.jsx` khai báo menu + route của extension; `MesApp.jsx` **không import thẳng** màn extension (spec §2), lấy từ registry. Tắt → mục menu không có mặt (ẩn với **cả admin** — tắt module = không ai thấy), route không được dựng.
+- **Quyết định kỹ thuật tự chốt:** `film-bag` **KHÔNG có công tắc** (luôn bật) — tắt nó thì Thổi/Cắt không ghi kho (D20). Muốn cho bật/tắt film-bag là quyết định riêng, phải hỏi chủ dự án. Quyền `recycling` của vai trò giữ nguyên: cấu hình quyết định module CÓ hay KHÔNG; quyền quyết định AI được dùng.
+- **Tắt không xóa dữ liệu:** bảng `recycling_*` giữ nguyên, bật lại là thấy đủ.
+- **Đã kiểm chứng:** 8 test `backend/tests/extensions.recycling.test.js` (DB riêng): mặc định 200; tắt → GET/POST/GET theo id đều 404; bật lại → 200 ngay; tắt không ảnh hưởng route lõi; chưa đăng nhập vẫn 401; film-bag không có công tắc; code đã rời lõi; MesApp không import thẳng. Test kiến trúc xanh. `npm run build` xanh. Kiểm ngược: cổng luôn coi là bật → test tắt-404 đỏ.
+- **KHÔNG kiểm được bằng máy:** chạy thử giao diện thật (app nối CSDL thật). Phần ẩn menu chỉ kiểm qua build + test tĩnh. **Chủ dự án nên thử:** Cài đặt hệ thống → "Bật module Tái chế nhựa" đặt 0 → tải lại trang → menu "Quản lý tái chế" biến mất; đặt 1 → hiện lại.
+- **Không đổi CSDL** (khóa chưa có dòng thì lấy mặc định 1) — không cần migrate.
+
+### D22 — P2-16: ẩn số điện thoại nhân viên khi không có quyền xem danh mục Nhân viên
+- **Ngày:** 2026-12-08. Làm thẳng (việc nhỏ, rõ, theo đúng lộ trình).
+- **Hiện trạng đã sửa:** danh mục nhân viên **đọc để mở** (dropdown phân công, app mobile) nên ai đăng nhập cũng lấy được danh sách **kèm số điện thoại**.
+- **HAI đường lộ, bịt cả hai:**
+  1. **Trường trả về** — `hideEmployeePhone` (`core/lib/visibility.js`, cùng kiểu `hideCustomerContact` sẵn có) đặt `phone = null` khi không có `md_employees:view` (admin luôn được).
+  2. **Tìm kiếm** — `phone` nằm trong cột tìm kiếm: chỉ ẩn trường trả về thì vẫn **dò ra số máy** bằng `?q=0909…` hay `?phone=0909…` rồi xem ai hiện ra. Thêm tùy chọn `hiddenSearchCols(req)` vào `core/genericCrud.js` (mặc định không ẩn gì → danh mục khác không đổi) để bỏ `phone` khỏi cả `?q` lẫn `?phone` với người không có quyền.
+- Danh sách nhân viên **vẫn đọc được** với mọi người (không chặn oan dropdown); tìm theo tên vẫn được; người có quyền tìm theo SĐT vẫn như cũ.
+- **Đã kiểm chứng:** 5 test `backend/tests/employees.phone-hidden.test.js` (RED trước 3 đỏ), gồm test **không có tín hiệu để dò**: `?phone=<số đúng>` và `?phone=<số bịa>` phải cho cùng kết quả. Kiểm ngược từng lớp: bỏ chặn tìm kiếm → 2 đỏ; bỏ ẩn trường → 1 đỏ.
+- **Lỗ CÙNG LOẠI ở KHÁCH HÀNG — đã sửa luôn (chủ dự án bảo 2026-12-08):** khách đã ẩn trường liên hệ khi trả về (`hideCustomerContact`) nhưng `phone` vẫn nằm trong cột tìm kiếm khách → người xem đơn mà không có quyền liên hệ **dò được SĐT khách** bằng `?q=` / `?phone=`. Sửa bằng đúng cơ chế `hiddenSearchCols` (`customerHiddenSearchCols` bỏ mọi trường liên hệ khỏi tìm kiếm). 4 test `backend/tests/customers.phone-search.test.js` (RED trước 2 đỏ, xác nhận lỗ có thật); kiểm ngược bỏ phần chặn → 2 đỏ.
+
+### D23 — P2-17: chỉ nhận loại tệp đính kèm an toàn; loại không xem trực tiếp được thì tải về
+- **Ngày:** 2026-12-08. Làm thẳng (việc nhỏ, rõ, theo lộ trình).
+- **Hiện trạng đã sửa:** tài liệu sản phẩm lưu dạng chuỗi `data:<loại>;base64,…`, web mở trong iframe; trước đây nhận **mọi** loại → tệp HTML / SVG (có thể chứa script) được lưu và mở ra trong app.
+- **Đã làm — một định nghĩa `core/lib/attachments.js`:**
+  1. **Danh sách trắng** khi tải lên: ảnh PNG/JPEG/GIF/WEBP, PDF, văn bản thuần/CSV, Word, Excel, PowerPoint. **Không** nhận HTML, SVG, XML, JS… Đây là **mặc định an toàn do người làm chọn** — chủ dự án cần loại khác thì thêm vào `ALLOWED`.
+  2. Kiểm **CẢ HAI** chỗ khai loại tệp — trường `content_type` VÀ loại **trong** chuỗi `data:` — đều do phía gửi điền; phải khớp nhau. Lưu loại **thật** (ruột chuỗi data:), không lưu lời khai.
+  3. Khi lấy tệp, máy chủ trả `inline_ok` (xét theo **ruột** chuỗi data:, không tin cột `content_type`): ảnh / PDF / văn bản thuần → web **mở trực tiếp**; còn lại — kể cả **dữ liệu CŨ đã lỡ lưu HTML** trước bản này — web **tải về** (`<a download>`), không bao giờ mở ra trong app.
+  4. Web: ô chọn tệp thu hẹp cho khớp danh sách trắng (trước cho chọn `image/*` gồm cả SVG).
+- **Đã kiểm chứng:** 8 test `backend/tests/attachments.whitelist.test.js` (RED trước 7 đỏ): HTML → 400 và không lưu (nghiệm thu lộ trình); SVG → 400; khai ảnh mà ruột HTML → 400; chuỗi không đúng dạng → 400; loại hợp lệ vẫn tải lên; `inline_ok` đúng cho ảnh / Excel / dữ liệu cũ HTML / dữ liệu cũ khai ảnh mà ruột HTML. Kiểm ngược: bỏ chặn tải lên → 4 đỏ; `inline_ok` luôn true → 3 đỏ.
+- **Không đổi CSDL — không cần migrate.** Dữ liệu cũ không bị sửa; chỉ cách mở thay đổi.
+- **Chưa chạy thử giao diện thật** (app nối CSDL thật). Chủ dự án nên thử: mở một tệp ảnh/PDF (phải xem được như cũ) và một tệp Excel (giờ sẽ tải về thay vì mở).
+
+### D24 — P2-15: cache quyền theo vai trò, đổi quyền có hiệu lực NGAY ở mọi tiến trình
+- **Ngày:** 2026-12-08. Plan `docs/ai/plans/2026-12-08-p2-15-cache-quyen.md`.
+- **Hiện trạng đã sửa:** `requireAuth` chạy cho MỌI request đọc **toàn bộ** bảng `roles` (kèm jsonb quyền) rồi tính quyền kế thừa.
+- **Đã làm:** cache `role_id → quyền hiệu lực` trong `core/requireAuth.js`, gắn với **"dấu phiên bản" của bảng roles** = md5 trên (id, updated_at, is_deleted) mọi dòng, lấy **kèm câu truy vấn user sẵn có** → cache trúng thì bớt hẳn một lượt gọi CSDL. Dấu đổi → bỏ hết cache (vai trò kế thừa nhau).
+- **KHÔNG làm kiểu "xóa cache khi lưu quyền" như lộ trình ghi** — quyết định kỹ thuật tự chốt: cache nằm trong bộ nhớ **từng tiến trình**; repo chạy 1 tiến trình nhưng PRD do người khác deploy, **không biết chắc** có chạy nhiều tiến trình. Nếu có: thu hồi quyền ở tiến trình này, tiến trình khác vẫn cho dùng quyền cũ → lỗ bảo mật. Dấu phiên bản đúng trong mọi trường hợp, kể cả sửa thẳng CSDL.
+- **Không dùng `max(updated_at)` làm dấu:** hai giao dịch chồng nhau có thể commit lệch thứ tự thời gian → dấu không đổi dù dữ liệu đã đổi. md5 trên mọi dòng thì mọi thay đổi đã commit đều đổi dấu.
+- Quyền **riêng** của user (`users.permissions`) vẫn đọc mỗi request — không cache. Dấu phiên bản bị xóa khỏi `req.user` sau khi dùng.
+- **Đã kiểm chứng:** 6 test `backend/tests/auth.permCache.test.js`: cache trúng (5 request → tính 1 lần); thu hồi qua API → 403 ngay; **sửa thẳng CSDL (giả lập tiến trình khác lưu) → hiệu lực ngay**, cấp lại cũng ngay; sửa vai trò cha → con đổi theo ngay; xóa mềm vai trò cha → con mất quyền ngay; quyền riêng user hiệu lực ngay. Toàn bộ test quyền có sẵn không sửa vẫn xanh. `npm test` **467/467** sạch 2 lượt; build xanh.
+- **Kiểm ngược — suýt lại "lưới rỗng":** lần phá đầu (bỏ dòng làm mới cache) thì các test chống dữ liệu cũ **vẫn xanh** — vì phá kiểu đó vô tình **tắt hẳn cache** chứ không làm cache **giữ dữ liệu cũ**. Phá lại đúng kiểu (vẫn lưu, không bao giờ làm mới) → **4 test đỏ**. Bài học: phép phá phải tạo ra **đúng lỗi** cần bắt, không chỉ "làm khác đi".
+- **Không đổi CSDL — không cần migrate.**
+
+### D25 — P2-10: bỏ thông tin công ty / tên miền riêng khách khỏi code
+- **Ngày:** 2026-12-08. Làm thẳng theo lộ trình (chủ dự án bảo "làm tiếp P2-10").
+- **Nghiệm thu đạt:** `backend/src` và `backend/app.js` không còn tên công ty, MST, địa chỉ, SĐT, tài khoản ngân hàng, email, tên miền của khách (có test quét).
+- **Đã làm:**
+  1. `core/lib/settings.js`: mặc định 6 ô thông tin công ty → **rỗng** (điền ở "Cài đặt hệ thống" khi triển khai). Web `src/appSettings.js` cũng rỗng.
+  2. `backend/app.js` CORS: mặc định **chỉ còn localhost** (máy dev); bỏ `procject-mes.vercel.app`. Môi trường thật lấy từ biến `CORS_ORIGINS` — `render.yaml` đã khai báo; hướng dẫn máy chủ ghi PRD dùng `mes.ngocanthu.vn` vốn **không có** trong mặc định cũ → PRD chắc chắn đã đặt biến này.
+  3. Migration mục 25 (chạy mỗi lần deploy từ 2026-10-21) **gỡ 4 dòng ghi sẵn** company_name/tax/address/phone — trước đây chúng ghi thông tin của khách hiện tại vào **mọi** CSDL, kể cả CSDL mới của khách khác. CSDL đã chạy mục 25 **vẫn giữ** các dòng đã ghi.
+  4. Migration **mục 49** (mới): chép giá trị mặc định cũ của code vào `app_settings` — **chỉ khi CSDL đã có dữ liệu nghiệp vụ** (đơn hàng / lệnh SX), **không ghi đè** giá trị đã có. Trên PRD thực chất chỉ bổ sung `company_bank`, `company_email` (2 ô mục 25 chưa từng ghi) → phiếu in **không đổi**. Dữ liệu riêng khách cố ý để ở migration, không ở `backend/src`.
+- **PHÁT HIỆN — CẦN CHỦ DỰ ÁN KIỂM:** mục 25 từng ghi sẵn **MST `0316748578` và địa chỉ "Số 8F3, Đường DD6, … Quận 12"** — **KHÁC** mặc định trong code (`0318115683`, "119/1 Đường Đỗ Mười … Thới An"). Vì mục 25 không ghi đè và chạy từ 2026-10-21, **PRD nhiều khả năng đang IN MST và địa chỉ CŨ (Quận 12) trên phiếu**, trừ khi admin đã tự sửa ở "Cài đặt hệ thống". Mặc định trong code (bản mới) chưa từng được dùng cho 4 ô đó trên PRD. Bản này **không đổi** giá trị nào trên PRD — chỉ chủ dự án biết bản nào đúng: mở "Cài đặt hệ thống" → nhóm "Công ty (in trên phiếu)" để xem và sửa.
+- **Ngoài phạm vi (web, chưa làm):** logo `/logo.svg` + chữ "Ngọc An Thư" ở `src/components.jsx`, "Bao Bì Ngọc An Thư" ở `src/Login.jsx` — đổi thương hiệu theo khách là việc riêng (giai đoạn 4).
+- **Đã kiểm chứng:** 6 test `backend/tests/settings.neutral.test.js` (DB riêng): quét mã nguồn; DEFS rỗng; CSDL mới → ô trống; CSDL đã có dữ liệu → mục 49 chép giá trị (phiếu không mất tên); admin đã sửa → không ghi đè; CORS mặc định không tin tên miền khách. Kiểm ngược: bỏ điều kiện "đã có dữ liệu" → CSDL mới bị gán thông tin khách → đỏ. `npm test` **473/473** sạch 2 lượt; build xanh.
+- **Có thay đổi CSDL (mục 49, chỉ thêm dòng thiếu, không ghi đè) → khi deploy chạy `npm run migrate`.**
+
+### D26 — P2-04 (phân trang server): TẠM HOÃN, chờ số liệu PRD
+- **Ngày:** 2026-12-08. **Chủ dự án chốt: tạm hoãn**, chờ số dòng thật trên PRD (câu thống kê P0-00a, `docs/audit/08-hieu-nang.md` §6) rồi mới quyết.
+- **Vì sao không làm theo đúng chữ lộ trình ("mặc định 200 dòng") — khảo sát 2026-12-08:**
+  1. `DataTable` dùng chung (`src/components.jsx`) **lọc + tìm + chia trang ở trình duyệt trên TOÀN BỘ dòng**: lọc theo cột (text không dấu / select / date), ô lọc "select" dựng lựa chọn từ toàn bộ dòng. Máy chủ chỉ trả 200 → tìm đơn cũ báo **không thấy** dù có, ô lọc **thiếu lựa chọn** — **không có lỗi nào hiện ra**.
+  2. **Ba chỗ cần TOÀN BỘ dữ liệu**, sẽ sai âm thầm nếu bị cắt: `Deliveries.jsx:266` (`inventory.list()` lấy cột tồn — SP thứ 201 trở đi hiện tồn trống); `Receivables.jsx:291` (`paymentReceipts.list()` xuất Excel thanh toán — thiếu dòng); màn tồn kho `Inventory.jsx` (gom nhóm, cộng tổng theo lô — tổng sai).
+  3. **Hiệu năng hiện chưa phải vấn đề**: audit 08 đo mọi truy vấn < 5 ms; phiếu giao ở máy dev 96 dòng. 5 API (đơn hàng, phiếu giao, phiếu thu, tồn kho, tái chế) đều **chưa** phân trang; chỉ lịch sử kho có sẵn `limit/offset/has_more`.
+- **Khi làm lại, hai hướng đã cân nhắc:** (a) chỉ làm phần nền — máy chủ hỗ trợ `limit/offset/has_more` khi được hỏi, MẶC ĐỊNH vẫn trả hết (không màn nào đổi); (b) làm đầy đủ — chuyển lọc từng cột của 5 màn (kể cả tìm không dấu) sang máy chủ, sửa 3 chỗ cần toàn bộ dữ liệu, rồi mới bật mặc định 200 — lớn, rủi ro cao, cần plan riêng.
+
 ## Chưa chốt
 
 Q1, Q2, Q5–Q10 ở `docs/specs/00-target-architecture.md` §8 **vẫn đang mở** (Q11 — D6; Q4 — D7; Q3 — D8). Các task trong `docs/specs/01-execution-roadmap.md` có ghi "Chờ Q…" chưa làm được.

@@ -1,6 +1,17 @@
-// backend/lib/specs.js — bộ thông số kỹ thuật chuẩn (đồng bộ với src/specs.js ở FE)
+// backend/lib/specs.js — bộ thông số kỹ thuật chuẩn (web đọc qua API, không giữ bản riêng)
 // Thứ tự cố định để spec_key luôn nhất quán khi gom nhóm tồn kho.
-const SPEC_NAMES = ['Số lớp', 'Chiều dài', 'Chiều ngang (Rộng)', 'Độ dày', 'Màu sắc'];
+// P2-06: NGUỒN DUY NHẤT của định nghĩa thông số — web đọc qua GET /api/specs/definitions, không gõ lại.
+// Mảng theo thứ tự HIỂN THỊ; keyIndex = vị trí trong spec_key (khóa tồn kho — ĐỪNG đổi keyIndex của thông số cũ).
+// kind: "text" (nhập tự do) | "select" (chọn, cần options) | "num" (số + unit cố định) | "numunit" (số + chọn trong units)
+const SPEC_DEFS = [
+  { name: 'Số lớp', kind: 'text', placeholder: 'vd: 2 lớp', keyIndex: 0 },
+  { name: 'Chiều ngang (Rộng)', kind: 'num', unit: 'Cm', keyIndex: 2 },
+  { name: 'Chiều dài', kind: 'num', unit: 'Cm', keyIndex: 1 },
+  { name: 'Độ dày', kind: 'numunit', units: ['dem', 'cem', 'zem'], keyIndex: 3 },
+  { name: 'Màu sắc', kind: 'text', placeholder: 'vd: Trắng sữa', keyIndex: 4 },
+];
+// Thứ tự KHÓA (dựng spec_key): Số lớp|Dài|Rộng|Dày|Màu
+const SPEC_NAMES = [...SPEC_DEFS].sort((a, b) => a.keyIndex - b.keyIndex).map((d) => d.name);
 
 // Chỉ giữ các thông số có giá trị, chuẩn hoá chuỗi
 function cleanSpecs(specs) {
@@ -56,9 +67,9 @@ function specsFromBody(b, base = null) {
 }
 
 // Thứ tự HIỂN THỊ (giống form FE: Rộng trước Dài) — khác SPEC_NAMES (thứ tự khóa), đừng dùng để dựng spec_key.
-const DISPLAY_NAMES = ['Số lớp', 'Chiều ngang (Rộng)', 'Chiều dài', 'Độ dày', 'Màu sắc'];
+const DISPLAY_NAMES = SPEC_DEFS.map((d) => d.name);
 const specValuesLabel = (specs) => { const s = cleanSpecs(specs); return DISPLAY_NAMES.map((n) => s[n]).filter(Boolean); };
 // Nhãn từ spec_key ("Số lớp|Dài|Rộng|Dày|Màu") → đảo về Rộng · Dài
 const specKeyValues = (key) => { const p = String(key || '').split('|'); if (p.length >= 3) [p[1], p[2]] = [p[2], p[1]]; return p.filter(Boolean); };
 
-module.exports = { SPEC_NAMES, cleanSpecs, buildSpecKey, legacyAttrs, specsFromBody, splitLegacySize, specValuesLabel, specKeyValues };
+module.exports = { SPEC_DEFS, SPEC_NAMES, cleanSpecs, buildSpecKey, legacyAttrs, specsFromBody, splitLegacySize, specValuesLabel, specKeyValues };

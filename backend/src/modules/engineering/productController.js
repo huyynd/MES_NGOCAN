@@ -3,6 +3,7 @@ const db = require('../../core/db');
 const { upUnit } = require('../../core/lib/units');
 const { guardDelete, PRODUCT_DEPENDENTS } = require('../../core/lib/deleteGuard');
 const { duplicateNameMessage, clientMessage, dbInputMessage } = require('../../core/lib/validate');
+const { attachmentError, dataUrlType, inlineOk } = require('../../core/lib/attachments');   // P2-17
 // F4: không cho 2 sản phẩm (chưa xóa) trùng tên
 const PRODUCT_NAME = { table: 'products', nameCol: 'product_name', codeCol: 'product_code', label: 'Sản phẩm' };
 
@@ -311,11 +312,15 @@ exports.addAttachment = async (req, res) => {
   try {
     const { name, content_type, data } = req.body;
     if (!data) return res.status(400).json({ message: 'Thiếu nội dung file' });
-    const isImage = String(content_type || '').startsWith('image/');
+    // P2-17: chỉ nhận loại trong danh sách trắng; kiểm cả content_type lẫn loại TRONG chuỗi data:.
+    const loi = attachmentError(content_type, data);
+    if (loi) return res.status(400).json({ message: loi });
+    const loai = dataUrlType(data);   // lưu loại THẬT (ruột chuỗi data:), không lưu lời khai
+    const isImage = loai.startsWith('image/');
     const { rows } = await db.query(
       `INSERT INTO product_attachments (product_id, name, content_type, is_image, data)
        VALUES ($1,$2,$3,$4,$5) RETURNING id, name, content_type, is_image, created_at`,
-      [req.params.id, name || 'tài liệu', content_type || null, isImage, data]);
+      [req.params.id, name || 'tài liệu', loai, isImage, data]);
     res.status(201).json(rows[0]);
   } catch (err) { console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi tải tài liệu lên') }); }
 };
@@ -327,7 +332,9 @@ exports.getAttachmentFile = async (req, res) => {
       `SELECT name, content_type, data FROM product_attachments WHERE id = $1 AND product_id = $2`,
       [req.params.attId, req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Không tìm thấy tài liệu' });
-    res.json(rows[0]);
+    // P2-17: máy chủ quyết định tệp nào được MỞ TRỰC TIẾP (xét theo ruột chuỗi data:, không tin cột
+    // content_type). Còn lại web TẢI VỀ — kể cả dữ liệu cũ đã lỡ lưu HTML trước bản này.
+    res.json({ ...rows[0], inline_ok: inlineOk(rows[0].data) });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy tài liệu' }); }
 };
 

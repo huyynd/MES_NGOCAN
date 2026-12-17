@@ -8,6 +8,7 @@ import { PageHeader, DataTable, useRemembered, DateInput } from "../../component
 import { scrap } from "../../mesApi.js";
 import { inputCls, fmt, toast, todayYmd, fmtDate, fmtDateTime, fmtDec } from "../../ui.js";
 import { usePerm } from "../../perm.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 // ----- STATISTICS COMPONENT -----
 function ScrapStatistics({ worker, onOpenOrder }) {
@@ -326,10 +327,10 @@ function ScrapForm({ worker, workerId, date, setDate, onOpenOrder, cameFromManag
 
     if (Number(scrapQty) < 0) return toast.error("Số lượng phế không được âm");
     if (!scrapQty || Number(scrapQty) === 0) {
-      if (!window.confirm("Số lượng phế = 0 hoặc chưa nhập. Bạn có chắc chắn muốn lưu?")) return;
+      if (!(await confirmDialog("Số lượng phế = 0 hoặc chưa nhập. Bạn có chắc chắn muốn lưu?"))) return;
     }
     if (record && Number(scrapQty) !== savedScrap) {
-      if (!window.confirm(`Ngày này đã ghi ${savedScrap} kg. Số mới ${Number(scrapQty) || 0} kg sẽ THAY THẾ (không cộng dồn). Tiếp tục?`)) return;
+      if (!(await confirmDialog(`Ngày này đã ghi ${savedScrap} kg. Số mới ${Number(scrapQty) || 0} kg sẽ THAY THẾ (không cộng dồn). Tiếp tục?`))) return;
     }
 
     setSaving(true);

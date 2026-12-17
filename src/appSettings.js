@@ -10,12 +10,14 @@ export const SETTING_DEFAULTS = {
   scrap_alert_percent: 5,
   schedule_lock_days: 3,
   near_min_percent: 120,
-  company_name: "CÔNG TY TNHH THƯƠNG MẠI SẢN XUẤT XNK BAO BÌ NGỌC AN THƯ",
-  company_tax: "0318115683",
-  company_address: "119/1 Đường Đỗ Mười,Tổ 4,Khu Phố 1, Phường Thới An, Thành phố Hồ Chí Minh, Việt Nam",
-  company_phone: "035 909 2252 - 0911115986",
-  company_bank: "938381486  Ngân Hàng TMCP Quân Đội (MB Bank) - CN Phú Nhuận",
-  company_email: "baobingocanthu1991@gmail.com",
+  // P2-10: thông tin công ty lấy từ backend (Cài đặt hệ thống) — không gõ cứng của khách nào ở đây.
+  company_name: "",
+  company_tax: "",
+  company_address: "",
+  company_phone: "",
+  company_bank: "",
+  company_email: "",
+  ext_plastic_recycling: 1,   // P2-09: module Tái chế — 1 bật (mặc định, như cũ), 0 tắt
 };
 
 let current = SETTING_DEFAULTS;

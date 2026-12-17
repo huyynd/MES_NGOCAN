@@ -19,7 +19,13 @@ const USER_SQL = (extra) => `
          COALESCE(u.permissions, '{}'::jsonb) AS user_permissions,
          ${extra}
          r.id AS role_id, r.name AS role_name,
-         COALESCE(r.is_admin, FALSE) AS is_admin
+         COALESCE(r.is_admin, FALSE) AS is_admin,
+         -- P2-15: "dấu phiên bản" của bảng roles, lấy KÈM câu này (không thêm lượt gọi CSDL).
+         -- md5 trên (id, updated_at, is_deleted) của MỌI dòng — mọi thay đổi đã commit (sửa, thêm,
+         -- xóa mềm/cứng, ở BẤT KỲ tiến trình nào) đều đổi dấu. Không dùng max(updated_at): hai giao
+         -- dịch chồng nhau có thể commit lệch thứ tự thời gian. updated_at do trigger trg_roles_updated lo.
+         (SELECT md5(COALESCE(string_agg(r2.id::text || '|' || r2.updated_at::text || '|' || r2.is_deleted::text,
+                                         ',' ORDER BY r2.id), '')) FROM roles r2) AS roles_version
    FROM users u LEFT JOIN roles r ON r.id = u.role_id
    WHERE u.id = $1 AND u.is_deleted = FALSE AND u.status = 'Hoạt động'`;
 async function fetchUser(userId) {
@@ -33,6 +39,28 @@ async function fetchUser(userId) {
     }
     return await db.query(USER_SQL(''), [userId]);
   }
+}
+
+/**
+ * P2-15 — CACHE quyền hiệu lực theo role_id, gắn với "dấu phiên bản" của bảng roles.
+ * Dấu đổi → bỏ HẾT cache (vai trò kế thừa nhau: sửa cha thì con cũng đổi) rồi tính lại.
+ * KHÔNG dùng kiểu "xóa cache khi lưu quyền": cache nằm trong bộ nhớ TỪNG tiến trình — PRD chạy nhiều
+ * tiến trình thì thu hồi quyền ở tiến trình này, tiến trình khác vẫn cho dùng quyền cũ.
+ * Bản trong cache không bao giờ bị sửa: phía dưới luôn sao chép trước khi trộn quyền riêng của user.
+ * Không có dấu (vd đường chạy cũ) → tính thẳng, không cache.
+ */
+let permCache = { version: null, byRole: new Map() };
+let permComputed = 0;   // đếm số lần thật sự tính — cho test
+async function rolePermsCached(roleId, version) {
+  if (!version) { permComputed++; return calculateEffectivePermissions(roleId); }
+  if (permCache.version !== version) permCache = { version, byRole: new Map() };
+  const hit = permCache.byRole.get(roleId);
+  if (hit) return hit;
+  permComputed++;
+  const perms = await calculateEffectivePermissions(roleId);
+  // Chỉ lưu nếu trong lúc tính, cache chưa bị thay bởi phiên bản khác (request song song thấy dấu mới hơn).
+  if (permCache.version === version) permCache.byRole.set(roleId, perms);
+  return perms;
 }
 
 /**
@@ -70,11 +98,12 @@ module.exports = async function requireAuth(req, res, next) {
       });
     }
     
-    // Tính quyền hiệu lực (kế thừa từ role cha)
+    // Tính quyền hiệu lực (kế thừa từ role cha) — P2-15: lấy từ cache nếu bảng roles chưa đổi.
     let rolePerms = {};
     if (req.user.role_id) {
-      rolePerms = await calculateEffectivePermissions(req.user.role_id);
+      rolePerms = await rolePermsCached(req.user.role_id, req.user.roles_version);
     }
+    delete req.user.roles_version;   // chỉ dùng cho cache, không để lọt sang chỗ khác
 
     // Merge quyền riêng của user (ghi đè/bổ sung lên quyền của role)
     const customPerms = req.user.user_permissions || {};
@@ -188,3 +217,6 @@ module.exports.requireAnyPerm = (...pairs) => (req, res, next) => {
   if (pairs.some(([app, action]) => hasAppPerm(req, app, action))) return next();
   res.status(403).json({ message: 'Bạn không có quyền thực hiện thao tác này' });
 };
+
+/** CHỈ DÙNG TRONG TEST (P2-15): số lần thật sự tính quyền + phiên bản cache hiện tại. */
+module.exports._permCacheStats = () => ({ computed: permComputed, version: permCache.version, roles: permCache.byRole.size });

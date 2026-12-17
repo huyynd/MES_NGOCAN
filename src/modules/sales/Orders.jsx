@@ -7,10 +7,11 @@ import { DEFAULT_STAGES, stageFactory } from "../../productionDefaults.js";
 import { usePerm } from "../../perm.jsx";
 import {  inputCls, fmt, fmtDate, fmtDateTime, statusClass, dueTone , toast, todayYmd, fmtDec } from "../../ui.js";
 import { PageHeader, ListHeader, Section, usePager, DataTable, UnitSelect, DateInput, Logo, SearchSelect, useSaving, LoadError, DialogBehavior, confirmClose, LsxProgressChip } from '../../components.jsx';
-import { SPEC_NAMES, specShort } from "../../specs.js";
+import { specShort } from "../../specs.js";
 import { SpecFields } from "../../SpecFields.jsx";
 import * as XLSX from "xlsx";
 import { CloseDialog, ClosedBadge, runReopen, SalesOrderCloseLogButton } from "../production/closing.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 const ordersApi = resource("sales-orders");
 const STATUSES = [
@@ -391,7 +392,7 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
   };
 
   const del = async () => {
-    if (!confirm(`Xóa đơn hàng ${recCode}?`)) return;
+    if (!(await confirmDialog(`Xóa đơn hàng ${recCode}?`))) return;
     try { await ordersApi.remove(editId); toast.success("Đã xóa thành công"); onSaved(); } catch (e) { toast.error("Lỗi xóa: " + e.message); }
   };
 
@@ -1100,7 +1101,7 @@ export default function OrdersModule({ lookups, focusId, onFocusConsumed, onCrea
     if (focusId) { setEditId(focusId); setView("form"); onFocusConsumed?.(); }
   }, [focusId]);
 
-  const del = async (id) => { const r = rows.find((x) => x.id === id); if (!confirm(`Xóa đơn hàng ${r?.order_code || ""}${r?.customer_name ? ` – ${r.customer_name}` : ""}?`)) return; try { await ordersApi.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
+  const del = async (id) => { const r = rows.find((x) => x.id === id); if (!(await confirmDialog(`Xóa đơn hàng ${r?.order_code || ""}${r?.customer_name ? ` – ${r.customer_name}` : ""}?`))) return; try { await ordersApi.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
 
   const columns = [
     { key: "order_code", label: "Mã đơn", filter: "text", minWidth: "130px", render: (r) => <button onClick={() => openForm({ edit: r.id })} className="font-medium text-blue-600 hover:underline">{r.order_code}</button> },

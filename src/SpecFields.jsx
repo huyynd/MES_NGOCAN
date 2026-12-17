@@ -2,15 +2,18 @@
 // để hai nơi lưu thông số cùng một kiểu (specs object), không lệch spec_key.
 import React from "react";
 import { inputCls } from "./ui.js";
-import { PRODUCT_SPECS, splitNU } from "./specs.js";
+import { useSpecDefs, splitNU } from "./specs.js";
 
 export function SpecFields({ specs, onChange, disabled }) {
   const get = (n) => specs?.[n] || "";
   const setV = (n, v) => { const next = { ...specs }; if (v) next[n] = v; else delete next[n]; onChange(next); };
+  const defs = useSpecDefs();
+  // P2-06: chưa nạp được định nghĩa thì báo rõ, không lặng lẽ hiện bộ ô cũ gõ cứng.
+  if (!defs.length) return <p className="text-sm text-red-600">Chưa tải được danh sách thông số kỹ thuật — tải lại trang.</p>;
   const cls = inputCls + (disabled ? " bg-slate-50" : "");
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-      {PRODUCT_SPECS.map((spec) => {
+      {defs.map((spec) => {
         const lbl = <span className="block text-xs font-medium text-slate-500 mb-1">{spec.label || spec.name}</span>;
         if (spec.kind === "text") return (
           <label key={spec.name}>{lbl}

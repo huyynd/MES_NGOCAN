@@ -3,6 +3,7 @@ const db = require('../../core/db');
 const { buildSpecKey, legacyAttrs, specsFromBody, specKeyValues } = require('../../core/lib/specs');
 const { upUnit } = require('../../core/lib/units');
 const { getDataScope } = require('../../core/dataScope');
+const { vnDayStart, vnDayEnd } = require('../../core/lib/dates');   // P2-03: lọc ngày dạng khoảng
 const { applyStock, stockErrorResponse } = require('../../core/lib/stock');
 const { moveRolls, listRolls } = require('../../core/lib/rolls');
 const { nextCode, nextSlipCode } = require('../../core/lib/codes');
@@ -310,8 +311,10 @@ exports.transactions = async (req, res) => {
     if (trx_type)   { where.push(`tr.trx_type = $${i++}`); params.push(trx_type); }
     if (q)          { where.push(`(p.product_name ILIKE $${i} OR p.product_code ILIKE $${i} OR tr.ref_code ILIKE $${i})`); params.push(`%${q}%`); i++; }
     // K-20: lọc theo ngày (giờ VN) / kho / tiền tố ghi chú — trước đây chỉ có 300 dòng mới nhất, không lọc được
-    if (date_from)  { where.push(`(tr.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $${i++}::date`); params.push(date_from); }
-    if (date_to)    { where.push(`(tr.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $${i++}::date`); params.push(date_to); }
+    // P2-03: so DẠNG KHOẢNG trên chính cột (dùng được idx_itx_created_at), không ép kiểu cột.
+    // Kết quả giống hệt cách cũ kể cả sát nửa đêm giờ VN — có test khóa (inventory.dateRange.test.js).
+    if (date_from)  { where.push(`tr.created_at >= ${vnDayStart(`$${i++}`)}`); params.push(date_from); }
+    if (date_to)    { where.push(`tr.created_at < ${vnDayEnd(`$${i++}`)}`); params.push(date_to); }
     if (warehouse_id) { where.push(`l.warehouse_id = $${i++}`); params.push(warehouse_id); }
     if (note_prefix) { where.push(`tr.note LIKE $${i++}`); params.push(`${String(note_prefix).replace(/[%_\\]/g, '\\$&')}%`); }
     // S1-20: phạm vi kho thêm SAU CÙNG để $n của nó không chen vào giữa các tham số bộ lọc trên.

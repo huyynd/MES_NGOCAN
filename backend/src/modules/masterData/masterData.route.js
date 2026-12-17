@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { requirePerm, requireAnyPerm } = require('../../core/requireAuth');
-const { hideCustomerContact } = require('../../core/lib/visibility');
+const { hideCustomerContact, hideEmployeePhone, employeeHiddenSearchCols, customerHiddenSearchCols } = require('../../core/lib/visibility');
 const { makeCrud } = require('../../core/genericCrud');
 const production = require('../production/productionController');
 const { WAREHOUSE_DEPENDENTS, LOCATION_DEPENDENTS, EMPLOYEE_DEPENDENTS } = require('../../core/lib/deleteGuard');
@@ -45,6 +45,8 @@ const validators = {
 // Đọc: mặc định để mở (dropdown, app mobile cần); riêng khách hàng có cổng đọc riêng (readGuards).
 const readGuards = {
   '/customers': [requireAnyPerm(['md_customers', 'view'], ['orders', 'view'], ['deliveries', 'view']), hideCustomerContact],
+  // P2-16: danh sách nhân viên vẫn ĐỌC MỞ (dropdown, mobile) nhưng ẩn SỐ ĐIỆN THOẠI với người không có md_employees:view.
+  '/employees': [hideEmployeePhone],
 };
 function mountCrud(path, crud) {
   const app = 'md_' + path.slice(1);
@@ -62,6 +64,7 @@ mountCrud('/customers', makeCrud({
   table: 'customers', validate: validators.customers,
   columns: ['name', 'customer_type', 'phone', 'email', 'address', 'status'],
   searchCols: ['name', 'customer_code', 'phone'], exactCols: ['customer_type', 'status'], codeCol: 'customer_code',
+  hiddenSearchCols: customerHiddenSearchCols,   // không có quyền liên hệ thì không tìm theo SĐT (kẻo dò ra số)
   blockDeleteStatuses: ['Hoạt động'],
 }));
 
@@ -120,6 +123,7 @@ mountCrud('/employees', makeCrud({
   table: 'employees', validate: validators.employees,
   columns: ['name', 'factory', 'position', 'skill_level', 'phone', 'status'],
   searchCols: ['name', 'employee_code', 'phone'], exactCols: ['factory', 'status'], codeCol: 'employee_code',
+  hiddenSearchCols: employeeHiddenSearchCols,   // P2-16: không có quyền thì không tìm theo SĐT (kẻo dò ra số máy)
   blockDeleteStatuses: ['Hoạt động'],
   blockDeleteMessage: 'Không thể xóa nhân viên đang "Hoạt động" - họ có thể đang được phân công ở công việc khác. Vui lòng chuyển trạng thái sang "Không hoạt động" (hoặc "Đã nghỉ") trước, rồi mới xóa.',
   deleteDependents: EMPLOYEE_DEPENDENTS,

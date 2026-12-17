@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import "./index.css";
 import MesApp from "../MesApp.jsx";
+import { ConfirmHost } from "./confirmDialog.jsx";
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
@@ -20,6 +21,7 @@ createRoot(document.getElementById("root")).render(
         error: { iconTheme: { primary: '#f43f5e', secondary: '#fff' } }
       }} />
       <MesApp />
+      <ConfirmHost />
     </BrowserRouter>
   </React.StrictMode>
 );

@@ -5,6 +5,7 @@ import { ListHeader, useSaving } from "../../components.jsx";
 import { workSchedules } from "../../mesApi.js";
 import {  inputCls , toast } from "../../ui.js";
 import { usePerm } from "../../perm.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 const d = (ymd) => new Date(ymd + "T00:00:00");
 const toYMD = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -27,9 +28,9 @@ export default function WorkScheduleModule({ lookups }) {
   const pendingCount = Object.keys(pendingChanges).length;
   const [saving, guard] = useSaving();
   // P-13: đổi tuần khi còn thay đổi chưa lưu → hỏi (thay đổi được giữ, Lưu sẽ lưu cả các tuần)
-  const goWeek = (a) => {
-    if (pendingCount && !confirm(`Đang có ${pendingCount} ô đã đổi chưa lưu. Các thay đổi vẫn được giữ và sẽ lưu cùng khi bấm Lưu.
-Chuyển tuần?`)) return;
+  const goWeek = async (a) => {
+    if (pendingCount && !(await confirmDialog(`Đang có ${pendingCount} ô đã đổi chưa lưu. Các thay đổi vẫn được giữ và sẽ lưu cùng khi bấm Lưu.
+Chuyển tuần?`))) return;
     setAnchor(a);
   };
   const { can } = usePerm();

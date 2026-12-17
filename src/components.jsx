@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronLeft, ChevronRight, ChevronDown, X, CalendarDays } from "lucide-react";
 import { inputCls, UNITS, fmt, statusClass } from "./ui.js";
+import { confirmDialog } from "./confirmDialog.jsx";
 
 // Bỏ dấu tiếng Việt để tìm không phân biệt dấu/hoa-thường
 const stripVN = (s) => (s || "").toString().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d");
@@ -446,8 +447,8 @@ export function useDialog({ open = true, onClose, dirty, locked = false, labelle
   const requestClose = React.useCallback(() => {
     const { onClose: oc, dirty: d, locked: l } = st.current;
     if (l) return;
-    if ((d ?? touched.current) && !window.confirm("Bỏ thay đổi chưa lưu?")) return;
-    oc?.();
+    if (!(d ?? touched.current)) { oc?.(); return; }
+    confirmDialog("Bỏ thay đổi chưa lưu?").then((ok) => { if (ok) st.current.onClose?.(); });
   }, []);
   useEffect(() => {
     if (!open) return;
@@ -567,8 +568,8 @@ export function DialogBehavior({ onClose, dirty, locked = false }) {
 export function confirmClose(e, close) {
   const el = e?.currentTarget?.closest ? e.currentTarget.closest('[role="dialog"]') : null;
   if (el?.dataset.locked) return;
-  if (el?.dataset.dirty && !window.confirm("Bỏ thay đổi chưa lưu?")) return;
-  close?.();
+  if (!el?.dataset.dirty) { close?.(); return; }
+  confirmDialog("Bỏ thay đổi chưa lưu?").then((ok) => { if (ok) close?.(); });
 }
 
 /* ---- Chip lệnh SX + tiến độ Thổi / Cắt (dùng ở Đơn hàng, Phiếu giao) ----

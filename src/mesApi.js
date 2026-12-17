@@ -40,6 +40,7 @@ export function resource(name) {
 }
 
 export const getLookups = () => http(`/lookups`);
+export const getSpecDefinitions = () => http(`/specs/definitions`);   // P2-06
 export const getDashboard = () => http(`/dashboard`);
 export const customerOrders = (id) => http(`/customers/${id}/orders`).then((r) => r.data);
 export const deliverableOrders = (id) => http(`/customers/${id}/deliverable-orders`).then((r) => r.data);

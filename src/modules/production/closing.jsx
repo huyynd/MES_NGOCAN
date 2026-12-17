@@ -8,6 +8,7 @@ import { production, salesOrders } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
 import { inputCls, fmt, fmtDate, fmtDateTime, toast } from "../../ui.js";
 import { DialogBehavior, confirmClose, useSaving, LoadError } from "../../components.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 /* ---- Nhãn tiếng Việt của mã lưu ở DB (quy ước Đội A — không đổi mã) ---- */
 export const CLOSE_REASONS = [
@@ -274,12 +275,12 @@ export function CloseDialog({ kind, id, code, onClose, onDone }) {
  */
 export async function runReopen({ kind, id, code, closedAt }) {
   const what = kind === "order" ? `lệnh sản xuất ${code || ""}`.trim() : `đơn hàng ${code || ""}`.trim();
-  if (!confirm(`Hủy hoàn thành ${what}? Sản lượng / số đã giao được giữ nguyên.`)) return null;
+  if (!(await confirmDialog(`Hủy hoàn thành ${what}? Sản lượng / số đã giao được giữ nguyên.`))) return null;
   // Tháng hiện tại theo giờ VN (chỉ để hỏi xác nhận; backend vẫn là nguồn quyết định)
   const curMonth = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 7);
   const closedMonth = closedAt ? new Date(new Date(closedAt).getTime() + 7 * 3600e3).toISOString().slice(0, 7) : null;
   if (closedMonth && closedMonth !== curMonth) {
-    if (!confirm(`Việc này sẽ làm đổi số báo cáo sản lượng tháng ${monthVi(closedMonth)}.\n\nVẫn hủy hoàn thành ${what}?`)) return null;
+    if (!(await confirmDialog(`Việc này sẽ làm đổi số báo cáo sản lượng tháng ${monthVi(closedMonth)}.\n\nVẫn hủy hoàn thành ${what}?`))) return null;
   }
   try {
     const r = kind === "order" ? await production.reopen(id) : await salesOrders.reopen(id);

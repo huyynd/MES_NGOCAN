@@ -133,23 +133,23 @@ Chỉ viết test, **không đổi code**. Nếu test lộ ra bug thì ghi lại
 
 | ID | Mức | Task | File bị tác động | Tiên quyết | Nghiệm thu | Rollback |
 |---|---|---|---|---|---|---|
-| P2-01 | P1 | Bỏ 15 index trùng (giữ 1 mỗi nhóm) | migration mới | P0-00a | `pg_index` không còn nhóm trùng; test pass | Migration đảo (tạo lại index) |
-| P2-02 | P1 | Index `production_tasks(task_code)` (UNIQUE nếu mã duy nhất); `inventory_transactions(created_at)` | migration mới | P0-00a | `EXPLAIN` dùng index trên dữ liệu đủ lớn | Migration đảo |
-| P2-03 | P1 | Lọc ngày lịch sử kho dạng khoảng, không ép kiểu cột | `inventoryController.js:302-303` | S1-03 | Test kết quả giống trước (múi giờ VN) | `git revert` |
-| P2-04 | P1 | Phân trang server cho đơn hàng, phiếu giao, phiếu thu, tồn kho, tái chế (mặc định 200) + web đọc trang | 5 controller + màn web tương ứng | Test danh sách | Có `limit/offset/has_more`; web vẫn lọc/tìm đúng | `git revert` |
-| P2-05 | P1 | Test luật phụ thuộc (`modules/` không `require` `extensions/`…) | `backend/tests/architecture.test.js` | — | Pass trên code hiện tại | Xóa file |
+| P2-01 | P1 | ✅ **Xong** 2026-12-08 (D15) — Bỏ 15 index trùng (giữ 1 mỗi nhóm) | migration mới | P0-00a | `pg_index` không còn nhóm trùng; test pass | Migration đảo (tạo lại index) |
+| P2-02 | P1 | ✅ **Xong** 2026-12-08 — ~~Index `production_tasks(task_code)`~~ **bỏ, không làm barcode (D16)**; `inventory_transactions(created_at)` làm cùng P2-03 (D17) | migration mới | P0-00a | `EXPLAIN` dùng index trên dữ liệu đủ lớn | Migration đảo |
+| P2-03 | P1 | ✅ **Xong** 2026-12-08 (D17) — Lọc ngày lịch sử kho dạng khoảng, không ép kiểu cột | `inventoryController.js:302-303` | S1-03 | Test kết quả giống trước (múi giờ VN) | `git revert` |
+| P2-04 | P1 | ⏸ **Tạm hoãn** 2026-12-08 (D26 — chờ số liệu PRD; mặc định 200 sẽ làm lọc/tìm ở web và 3 chỗ cần toàn bộ dữ liệu sai âm thầm) — Phân trang server cho đơn hàng, phiếu giao, phiếu thu, tồn kho, tái chế (mặc định 200) + web đọc trang | 5 controller + màn web tương ứng | Test danh sách | Có `limit/offset/has_more`; web vẫn lọc/tìm đúng | `git revert` |
+| P2-05 | P1 | ✅ **Xong** 2026-12-08 (D18) — Test luật phụ thuộc (`modules/` không `require` `extensions/`…); 5 vi phạm hiện có ghi thành nợ đã biết, nặng nhất là `core/requireAuth.js` → `modules/auth` | `backend/tests/architecture.test.js` | — | Pass trên code hiện tại | Xóa file |
 | P2-06 | P1 | Một nguồn thông số: xóa `buildSpecKey` ở `src/specs.js`; web lấy định nghĩa thông số từ API | `src/specs.js`, API mới | — | grep không còn `SPEC_NAMES` gõ cứng ở web | `git revert` |
-| P2-07 | P1 | Tách `productionController.js` thành `orderService` / `taskService` / `materialService` / `stockPostingService`, **giữ nguyên hành vi** | `backend/src/modules/production/*` | Giai đoạn 1 xong (bộ test 0 lỗi) | Mỗi file ≤ 350 dòng; toàn bộ test pass, không sửa test | `git revert` |
-| P2-08 | P1 | Đưa `postTaskStock` (Thổi/Cắt) ra hook `production.stepCompleted`, đặt hành vi hiện tại vào `extensions/film-bag/` | `productionController.js:210-320`, `extensions/film-bag/` (mới) | P2-07 | Test kho Thổi/Cắt pass; lõi không còn chuỗi 'Thổi'/'Cắt' trong luồng ghi kho | `git revert` |
-| P2-09 | P1 | Chuyển `recycling` thành `extensions/plastic-recycling/` | `backend/src/modules/recycling/`, `src/modules/production/RecyclingModule.jsx` | P2-05 | Bật/tắt bằng cấu hình; tắt thì route trả 404, menu ẩn | `git revert` |
-| P2-10 | P1 | Thông tin công ty, VAT, CORS: bỏ giá trị riêng khách khỏi code, lấy từ `app_settings` / biến môi trường | `core/lib/settings.js`, `backend/app.js:26` | — | grep không còn tên công ty trong `backend/src` | `git revert` |
+| P2-07 | P1 | ✅ **Xong** 2026-12-08 (D19) — Tách `productionController.js` thành `orderService` / `taskService` / `materialService` / `stockPostingService`, **giữ nguyên hành vi** | `backend/src/modules/production/*` | Giai đoạn 1 xong (bộ test 0 lỗi) | Mỗi file ≤ 350 dòng; toàn bộ test pass, không sửa test | `git revert` |
+| P2-08 | P1 | ✅ **Xong** 2026-12-08 (D20) — Đưa `postTaskStock` (Thổi/Cắt) ra hook `production.stepCompleted`, đặt hành vi hiện tại vào `extensions/film-bag/` | `productionController.js:210-320`, `extensions/film-bag/` (mới) | P2-07 | Test kho Thổi/Cắt pass; lõi không còn chuỗi 'Thổi'/'Cắt' trong luồng ghi kho | `git revert` |
+| P2-09 | P1 | ✅ **Xong** 2026-12-08 (D21) — Chuyển `recycling` thành `extensions/plastic-recycling/` | `backend/src/modules/recycling/`, `src/modules/production/RecyclingModule.jsx` | P2-05 | Bật/tắt bằng cấu hình; tắt thì route trả 404, menu ẩn | `git revert` |
+| P2-10 | P1 | ✅ **Xong** 2026-12-08 (D25) — Thông tin công ty, VAT, CORS: bỏ giá trị riêng khách khỏi code, lấy từ `app_settings` / biến môi trường | `core/lib/settings.js`, `backend/app.js:26` | — | grep không còn tên công ty trong `backend/src` | `git revert` |
 | P2-11 | P2 | `ConfirmDialog` dùng chung, thay 46 chỗ `window.confirm`/`alert` (ưu tiên xóa, hủy, đảo phiếu) | `src/components.jsx`, các màn | — | grep `window.confirm\|alert(` = 0 | `git revert` |
 | P2-12 | P2 | Chia bundle bằng `React.lazy`; nạp `xlsx` khi cần | `MesApp.jsx`, `src/modules/**` | — | File JS đầu < 600 KB | `git revert` |
 | P2-13 | P2 | Tách `MesApp.jsx` (màn Sản phẩm ra file riêng, chuyển vào `src/`) và `Production.jsx` | `MesApp.jsx`, `src/main.jsx`, `src/modules/production/Production.jsx` | P2-12 | Mỗi file ≤ 350 dòng; build OK; kiểm tay các màn | `git revert` |
 | P2-14 | P2 | Modal tự viết ở 15 file chuyển sang `Modal`/`useDialog` | các màn ở `docs/audit/09` G2 | P2-11 | Esc đóng được, cảnh báo khi có thay đổi chưa lưu | `git revert` |
-| P2-15 | P2 | Cache quyền theo `role_id` trong `requireAuth`, xóa cache khi lưu quyền | `core/requireAuth.js`, `roleController.js` | S1-14 | Test quyền pass; đổi quyền có hiệu lực ngay | `git revert` |
-| P2-16 | P2 | Ẩn số điện thoại nhân viên khi không có `md_employees:view` | `masterData.route.js` | S1-14 | Test pass | `git revert` |
-| P2-17 | P2 | Whitelist loại tệp đính kèm, tải về dạng attachment | `productController.js:309-331` | — | Gửi `text/html` → 400 | `git revert` |
+| P2-15 | P2 | ✅ **Xong** 2026-12-08 (D24) — Cache quyền theo `role_id` trong `requireAuth`, xóa cache khi lưu quyền | `core/requireAuth.js`, `roleController.js` | S1-14 | Test quyền pass; đổi quyền có hiệu lực ngay | `git revert` |
+| P2-16 | P2 | ✅ **Xong** 2026-12-08 (D22) — Ẩn số điện thoại nhân viên khi không có `md_employees:view` | `masterData.route.js` | S1-14 | Test pass | `git revert` |
+| P2-17 | P2 | ✅ **Xong** 2026-12-08 (D23) — Whitelist loại tệp đính kèm, tải về dạng attachment | `productController.js:309-331` | — | Gửi `text/html` → 400 | `git revert` |
 
 ---
 

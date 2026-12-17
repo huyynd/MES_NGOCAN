@@ -10,6 +10,7 @@ import { usePerm } from "../../perm.jsx";
 import {  inputCls, fmt, fmtDate, statusClass , toast, todayYmd } from "../../ui.js";
 import { specShort, specKeyLabel } from "../../specs.js";
 import { PageHeader, Section, ListHeader, DataTable, Logo, UnitSelect, SearchSelect, useSaving, LoadError, DialogBehavior, confirmClose, DateInput, LsxProgressChip } from "../../components.jsx";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 // Bảng chuyển trạng thái (khớp backend). "Giao hàng" chỉ đặt qua nút Giao hàng (trừ tồn).
 // Bản nháp chỉ được Hủy; sau khi đã giao không cho Hủy — hàng trả lại dùng nút "Khách trả hàng" (nhập lại kho).
@@ -421,7 +422,7 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
   const [saving, guard] = useSaving();
   const save = async () => {
     if (!f.customer_id) return toast.error("Chọn khách hàng");
-    if (editId && f.status === "Đã hủy" && !confirm(`Hủy phiếu giao ${noteCode || ""}?\nPhiếu đã hủy không khôi phục được.`)) return;
+    if (editId && f.status === "Đã hủy" && !(await confirmDialog(`Hủy phiếu giao ${noteCode || ""}?\nPhiếu đã hủy không khôi phục được.`))) return;
     if (blockedNew) return toast.error(editId
       ? "Khách mới chọn đang nợ vượt hạn mức — không thể chuyển phiếu sang khách này. Cần lập Phiếu thanh toán thu bớt nợ trước."
       : "Khách nợ vượt hạn mức — không thể tạo phiếu giao mới. Cần lập Phiếu thanh toán thu bớt nợ trước.");
@@ -430,8 +431,8 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
       if (!validRows.length) return toast.error("Cần ít nhất 1 dòng có sản phẩm và SL giao > 0");
       // Cảnh báo (không chặn) khi giao DƯ so với còn phải giao của đơn — sản xuất dư là bình thường
       const over = validRows.filter((r) => { const l = r.sales_order_item_id && lineById.get(r.sales_order_item_id); return l && Number(r.quantity) > l.remaining + 1e-6; });
-      if (over.length && !confirm(`Có ${over.length} dòng giao DƯ so với số còn phải giao (${over.map((r) => { const l = lineById.get(r.sales_order_item_id); return `${l.order_code} · ${r.product_name}: giao ${fmt(Number(r.quantity))} / còn ${fmt(l.remaining)}`; }).join("; ")}).\nVẫn cho giao. Tiếp tục lưu?`)) return;
-      if (shortList.length && !confirm(`Tổng SL giao vượt tồn kho: ${shortList.map((x) => `${x.name}: giao ${fmt(x.qty)} / tồn ${fmt(x.stock)}`).join("; ")}.\nVẫn lưu nháp được, nhưng bấm Giao hàng sẽ bị chặn nếu chưa đủ tồn. Tiếp tục?`)) return;
+      if (over.length && !(await confirmDialog(`Có ${over.length} dòng giao DƯ so với số còn phải giao (${over.map((r) => { const l = lineById.get(r.sales_order_item_id); return `${l.order_code} · ${r.product_name}: giao ${fmt(Number(r.quantity))} / còn ${fmt(l.remaining)}`; }).join("; ")}).\nVẫn cho giao. Tiếp tục lưu?`))) return;
+      if (shortList.length && !(await confirmDialog(`Tổng SL giao vượt tồn kho: ${shortList.map((x) => `${x.name}: giao ${fmt(x.qty)} / tồn ${fmt(x.stock)}`).join("; ")}.\nVẫn lưu nháp được, nhưng bấm Giao hàng sẽ bị chặn nếu chưa đủ tồn. Tiếp tục?`))) return;
       const noteErr = overNoteMsg(validRows, (r) => r.product_name || "—");
       if (noteErr) return toast.error(noteErr);
       // LUÔN gửi note cho mọi dòng: dòng bán tồn không có khóa để backend giữ ghi chú cũ
@@ -455,9 +456,9 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
       }
     } catch (e) { toast.error("Lỗi lưu phiếu: " + e.message); }
   };
-  const del = async () => { if (!confirm(`Xóa phiếu giao ${noteCode || ""}?`)) return; try { await api.remove(editId); toast.success("Đã xóa thành công"); onSaved(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
+  const del = async () => { if (!(await confirmDialog(`Xóa phiếu giao ${noteCode || ""}?`))) return; try { await api.remove(editId); toast.success("Đã xóa thành công"); onSaved(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
   const ship = async () => {
-    if (!confirm("Xác nhận GIAO HÀNG cho khách?\nHệ thống sẽ tạo phiếu xuất kho (Giao hàng cho khách) và TRỪ TỒN theo số lượng giao (dòng theo đơn ưu tiên lô do chính LSX của đơn làm ra).")) return;
+    if (!(await confirmDialog("Xác nhận GIAO HÀNG cho khách?\nHệ thống sẽ tạo phiếu xuất kho (Giao hàng cho khách) và TRỪ TỒN theo số lượng giao (dòng theo đơn ưu tiên lô do chính LSX của đơn làm ra)."))) return;
     try { const r = await api.ship(editId); toast.success(r?.message || "Đã giao hàng"); load(); }
     catch (e) { toast.error("Không giao được: " + e.message); }
   };
@@ -867,7 +868,7 @@ export default function DeliveriesModule({ lookups, focusOrderId, onFocusConsume
     if (focusOrderId) { setEditId(null); setNewOrderId(focusOrderId); setView("form"); onFocusConsumed?.(); }
   }, [focusOrderId]); // eslint-disable-line
 
-  const del = async (id) => { const r = rows.find((x) => x.id === id); if (!confirm(`Xóa phiếu giao ${r?.note_code || ""}${r?.customer_name ? ` – ${r.customer_name}` : ""}?`)) return; try { await api.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
+  const del = async (id) => { const r = rows.find((x) => x.id === id); if (!(await confirmDialog(`Xóa phiếu giao ${r?.note_code || ""}${r?.customer_name ? ` – ${r.customer_name}` : ""}?`))) return; try { await api.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
 
   const resetToList = () => { setView("list"); setEditId(null); setNewOrderId(null); };
   if (view === "form") return <DeliveryForm key={editId || "new"} lookups={lookups} editId={editId} initialOrderId={newOrderId}

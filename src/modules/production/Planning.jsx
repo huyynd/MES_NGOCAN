@@ -5,7 +5,7 @@ import { ListHeader, usePager, DataTable, useSaving, DialogBehavior, confirmClos
 import { planning, production } from "../../mesApi.js";
 import { DEFAULT_STAGES, stageFactory } from "../../productionDefaults.js";
 import {  inputCls, fmt, fmtDate, statusClass , toast } from "../../ui.js";
-import { ScheduleModal } from "./Production.jsx";
+import { ScheduleModal } from "./ScheduleModal.jsx";
 import { usePerm } from "../../perm.jsx";
 
 const Field = ({ label, children }) => (

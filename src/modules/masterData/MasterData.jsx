@@ -6,6 +6,7 @@ import { resource, customerOrders, machineOrders, nextCode } from "../../mesApi.
 import { usePerm } from "../../perm.jsx";
 import { ListHeader, DataTable, PageHeader, Section, useSaving } from "../../components.jsx";
 import {  inputCls, statusClass, fmt, fmtDate , toast } from "../../ui.js";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 const isObjOptions = (f) => f.type === "select" && f.options && typeof f.options[0] === "object";
 
@@ -213,7 +214,7 @@ function MasterTable({ cfg, onOpenOrder, onOpenProductionOrder }) {
 
   const del = async (id) => {
     const r = rows.find((x) => x.id === id), ck = cfg.columns[0]?.key;
-    if (!confirm(`Xóa ${cfg.title.toLowerCase()} ${[r?.[ck], r?.name].filter(Boolean).join(" – ")}?`)) return;
+    if (!(await confirmDialog(`Xóa ${cfg.title.toLowerCase()} ${[r?.[ck], r?.name].filter(Boolean).join(" – ")}?`))) return;
     try { await api.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); }
   };
 
@@ -283,7 +284,7 @@ function MasterTable({ cfg, onOpenOrder, onOpenProductionOrder }) {
         return p;
       }).filter((p) => Object.keys(p).filter((k) => k !== (codeCol && codeCol.key)).length);
       if (!payloads.length) return toast.error("Không đọc được dòng dữ liệu hợp lệ. Kiểm tra tiêu đề cột khớp file mẫu.");
-      if (!confirm(`Nhập ${payloads.length} dòng vào ${cfg.title}?`)) return;
+      if (!(await confirmDialog(`Nhập ${payloads.length} dòng vào ${cfg.title}?`))) return;
       setImporting(true);
       const res = await api.importRows(payloads);
       let msg = `Đã nhập ${res.inserted}/${payloads.length} dòng.`;

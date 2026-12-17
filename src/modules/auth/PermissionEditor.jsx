@@ -8,6 +8,7 @@ import {
 import { ListHeader, useSaving, DialogBehavior, confirmClose } from "../../components.jsx";
 import { roles } from "../../mesApi.js";
 import { toast } from "../../ui.js";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 /* ═══════════════════════════════════════════════════════════════
    1. CẤU TRÚC DỮ LIỆU – CONSTANTS
@@ -575,7 +576,7 @@ export function PermissionEditor({ roleName, initialPerms, onSave, onCancel }) {
             className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 outline-none" />
         </div>
         <button onClick={handleSelectAll} className="px-3 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 font-medium whitespace-nowrap">Chọn tất cả</button>
-        <button onClick={() => { if (window.confirm("Bỏ hết tất cả quyền?")) setDraft({}); }} className="px-3 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 font-medium whitespace-nowrap">Bỏ hết</button>
+        <button onClick={async () => { if ((await confirmDialog("Bỏ hết tất cả quyền?"))) setDraft({}); }} className="px-3 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 font-medium whitespace-nowrap">Bỏ hết</button>
         <span className="text-sm text-slate-500 whitespace-nowrap">
           <span className="font-bold text-blue-600">{totalSelected}</span> quyền đã chọn
         </span>
@@ -638,7 +639,7 @@ function PermissionDrawer({ open, onClose, roleName, initialPerms, onSave, inher
       {/* Backdrop */}
       <div
         className={`fixed inset-0 bg-slate-900/40 z-40 transition-opacity duration-300 ${open ? "opacity-100" : "opacity-0 pointer-events-none"}`}
-        onClick={() => { if (drawerDirty && !window.confirm("Bỏ thay đổi chưa lưu?")) return; onClose(); }}
+        onClick={async () => { if (drawerDirty && !(await confirmDialog("Bỏ thay đổi chưa lưu?"))) return; onClose(); }}
       />
       {/* Drawer panel */}
       <div className={`fixed top-0 right-0 h-full w-[700px] max-w-[96vw] bg-white shadow-2xl z-50 flex flex-col transition-transform duration-300 ease-out ${open ? "translate-x-0" : "translate-x-full"}`}>
@@ -848,7 +849,7 @@ export default function PermissionsModule() {
   };
 
   const handleDeleteDirectPerm = async (modKey, actKey) => {
-    if (!window.confirm("Bạn có chắc muốn gỡ quyền này?")) return;
+    if (!(await confirmDialog("Bạn có chắc muốn gỡ quyền này?"))) return;
     try {
       const newPerms = JSON.parse(JSON.stringify(perms));
       if (newPerms[modKey]) {
@@ -897,7 +898,7 @@ export default function PermissionsModule() {
                 Chưa lưu thay đổi kế thừa.
                 <button disabled={savingParent} className="btn-primary py-1 px-3 text-xs" onClick={() => guardParent(async () => {
                   const name = roleList.find((r) => r.id === parentId)?.name;
-                  if (!confirm(parentId ? `Đặt vai trò này kế thừa quyền từ "${name}"?` : "Bỏ kế thừa quyền của vai trò này?")) return;
+                  if (!(await confirmDialog(parentId ? `Đặt vai trò này kế thừa quyền từ "${name}"?` : "Bỏ kế thừa quyền của vai trò này?"))) return;
                   try {
                     // chỉ đổi kế thừa: gửi quyền ĐÃ LƯU (perms), không kèm phần đang sửa dở trong hộp thoại
                     await roles.savePermissions(roleId, perms, parentId || null);

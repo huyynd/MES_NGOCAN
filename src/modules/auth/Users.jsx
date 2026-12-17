@@ -3,6 +3,7 @@ import { RotateCcw, Plus, Pencil, Trash2, Save } from "lucide-react";
 import { ListHeader, DataTable, PageHeader, Section, useSaving } from "../../components.jsx";
 import { users, roles } from "../../mesApi.js";
 import {  inputCls, statusClass , toast } from "../../ui.js";
+import { confirmDialog } from "../../confirmDialog.jsx";
 
 const F = ({ label, required, children }) => (
   <div><label className="block text-sm font-medium text-slate-600 mb-1.5">{label} {required && <span className="text-rose-500">*</span>}</label>{children}</div>
@@ -67,7 +68,7 @@ export default function UsersModule({ lookups }) {
   const [listLoading, setListLoading] = useState(true);
   const load = useCallback(async () => { setListLoading(true); try { setRows(await users.list()); } catch (e) { toast.error("Lỗi tải tài khoản: " + e.message); } finally { setListLoading(false); } }, []);
   useEffect(() => { load(); roles.list().then(setRoleList).catch((e) => toast.error("Không tải được danh sách vai trò — bấm Làm mới: " + e.message)); }, [load]);
-  const del = async (id) => { const u = rows.find((x) => x.id === id); if (!confirm(`Xóa tài khoản ${u?.username || ""}${u?.full_name ? ` (${u.full_name})` : ""}?`)) return; try { await users.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
+  const del = async (id) => { const u = rows.find((x) => x.id === id); if (!(await confirmDialog(`Xóa tài khoản ${u?.username || ""}${u?.full_name ? ` (${u.full_name})` : ""}?`))) return; try { await users.remove(id); toast.success("Đã xóa thành công"); load(); } catch (e) { toast.error("Lỗi xóa: " + e.message); } };
 
   const columns = [
     { key: "username", label: "Tài khoản", filter: "text", render: (u) => <button onClick={() => setEditing(u)} className="font-medium text-blue-600 hover:underline">{u.username}</button> },

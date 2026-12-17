@@ -15,6 +15,9 @@ const dbStatus = (err) => (err && /^(22|23)/.test(String(err.code || '')) ? 400 
  *  exactCols    : cột lọc khớp tuyệt đối (?<col>)
  *  softDelete   : true nếu bảng có cột is_deleted
  *  orderBy      : mệnh đề ORDER BY (mặc định created_at DESC)
+ *  hiddenSearchCols(req) : cột KHÔNG được tìm với người này (P2-16). Cột bị ẩn khỏi kết quả mà vẫn
+ *                 tìm được thì vẫn DÒ ra giá trị (gõ ?q=0909… xem ai hiện ra) → phải bỏ khỏi cả ?q
+ *                 lẫn ?<cột>. Mặc định: không ẩn gì.
  */
 function makeCrud(cfg) {
   const {
@@ -22,6 +25,7 @@ function makeCrud(cfg) {
     softDelete = true, orderBy = 'created_at DESC',
     codeCol = null, // cột mã định danh (vd employee_code) — dùng để chặn trùng khi import
     extraSelect = '', // biểu thức SELECT bổ sung (vd cột suy ra), bắt đầu bằng dấu phẩy
+    hiddenSearchCols = () => [],
   } = cfg;
 
   const list = async (req, res) => {
@@ -31,13 +35,16 @@ function makeCrud(cfg) {
       let i = 1;
       if (softDelete) where.push('is_deleted = FALSE');
 
-      if (req.query.q && searchCols.length) {
-        const ors = searchCols.map(c => `${c} ILIKE $${i}`);
+      // P2-16: bỏ cột bị ẩn với người này khỏi tìm kiếm (cả ?q lẫn ?<cột>) — kẻo dò ra giá trị.
+      const hidden = new Set(hiddenSearchCols(req) || []);
+      const cols = searchCols.filter((c) => !hidden.has(c));
+      if (req.query.q && cols.length) {
+        const ors = cols.map(c => `${c} ILIKE $${i}`);
         params.push(`%${req.query.q}%`);
         i++;
         where.push(`(${ors.join(' OR ')})`);
       }
-      for (const c of searchCols) {
+      for (const c of cols) {
         if (req.query[c]) { where.push(`${c} ILIKE $${i++}`); params.push(`%${req.query[c]}%`); }
       }
       for (const c of exactCols) {
