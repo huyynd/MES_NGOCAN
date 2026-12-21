@@ -22,8 +22,8 @@ const names = () => defs.map((d) => d.name);
 
 // tách "120 mm" -> { num: "120", unit: "mm" }
 export const splitNU = (v) => {
-  const m = String(v || "").trim().match(/^([d.,]+)?s*(S+)?$/);
-  return { num: (m && m[1]) || "", unit: (m && m[2]) || "" };
+  const m = String(v ?? "").trim().match(/^([\d.,]+)\s*(\S+)?$/);
+  return { num: m?.[1]?.replace(",", ".") || "", unit: (m && m[2]) || "" };
 };
 
 // chỉ giữ thông số có giá trị

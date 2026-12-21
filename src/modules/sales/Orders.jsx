@@ -13,12 +13,6 @@ import * as XLSX from "xlsx";
 import { CloseDialog, ClosedBadge, runReopen, SalesOrderCloseLogButton } from "../production/closing.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
-// Chỉ dùng cho thông số dòng hàng: tách giá trị số và đơn vị đã lưu, ví dụ "12.5 Cm".
-const parseOrderSpecNumberUnit = (value) => {
-  const match = String(value || "").trim().match(/^([\d.,]+)\s*(\S+)?$/);
-  return { num: match?.[1] || "", unit: match?.[2] || "" };
-};
-
 const ordersApi = resource("sales-orders");
 const STATUSES = [
   "Mới",
@@ -491,7 +485,7 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
               )}
               <div className="pl-8">
                 <div className="text-xs font-semibold text-slate-400 uppercase mb-1.5">Thông số kỹ thuật</div>
-                <SpecFields specs={it.specs} disabled={fdis("items")} parseNumberUnit={parseOrderSpecNumberUnit} onChange={(s) => upItem(it._k, "specs", s)} />
+                <SpecFields specs={it.specs} disabled={fdis("items")} onChange={(s) => upItem(it._k, "specs", s)} />
               </div>
               <div className="pl-8">
                 <div className="text-xs font-semibold text-slate-400 uppercase mb-1.5">Khối lượng (hàng cuộn)</div>
