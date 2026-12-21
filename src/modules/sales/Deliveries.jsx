@@ -686,7 +686,7 @@ function RollAppendix({ d, td, th }) {
     g.rows.push(r);
   }
   return (
-    <div style={{ breakBefore: "page", pageBreakBefore: "always" }} className="mt-10 pt-6 border-t-2 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0">
+    <div style={{ breakBefore: "page", pageBreakBefore: "always" }} className="mt-10 pt-6 border-t-2 border-dashed border-slate-300 print:mt-0 print:pt-2 print:border-0">
       <div className="text-center">
         <h2 className="text-xl font-extrabold text-blue-800 uppercase">{d.rolls_preview ? "Chi tiết cuộn dự kiến giao (bản nháp)" : "Chi tiết cuộn hàng đã giao"}</h2>
         <div className="text-sm">Đính kèm phiếu số <b className="text-rose-600">{d.note_code}</b> · Khách hàng: {d.customer_name || ""}</div>
@@ -701,7 +701,7 @@ function RollAppendix({ d, td, th }) {
         const total = g.rows.reduce((s, r) => s + Number(r.qty || 0), 0);
         return (
           <div key={g.key} className="mt-4">
-            <div className="text-sm font-semibold">{g.name}{g.spec ? <span className="text-slate-900"> · {g.spec}</span> : null} — {g.rows.filter((r) => r.roll_code).length} cuộn{g.rows.some((r) => !r.roll_code) ? " + phần chưa xác định mã" : ""}</div>
+            <div className="text-sm font-semibold break-after-avoid">{g.name}{g.spec ? <span className="text-slate-900"> · {g.spec}</span> : null} — {g.rows.filter((r) => r.roll_code).length} cuộn{g.rows.some((r) => !r.roll_code) ? " + phần chưa xác định mã" : ""}</div>
             <table className="w-full text-sm border-collapse mt-1">
               <thead className="bg-blue-50">
                 <tr>
@@ -835,13 +835,8 @@ function DeliveryVoucher({ id, onBack }) {
         {(d.rolls || []).length > 0 && <RollAppendix d={d} td={td} th={th} />}
       </div>
 
-      <style>{`@media print {
-        body * { visibility: hidden !important; }
-        .print-area, .print-area * { visibility: visible !important; }
-        .print-area { position: absolute; left: 0; top: 0; width: 100%; border: none !important; padding: 0 !important; }
-        .no-print { display: none !important; }
-        @page { size: A4; margin: 12mm; }
-      }`}</style>
+      {/* Quy tắc in chung (.print-area) nằm ở src/index.css */}
+      <style>{`@media print { @page { size: A4; margin: 12mm; } }`}</style>
     </div>
   );
 }
