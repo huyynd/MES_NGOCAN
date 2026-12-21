@@ -185,13 +185,7 @@ export default function QrLabelsModule() {
         </div>
       )}
 
-      <style>{`@media print {
-        body * { visibility: hidden !important; }
-        .print-area, .print-area * { visibility: visible !important; }
-        .print-area { position: absolute; left: 0; top: 0; }
-        .no-print { display: none !important; }
-        .qr-label { break-inside: avoid; }
-      }`}</style>
+      <style>{`@media print { .qr-label { break-inside: avoid; } }`}</style>
     </div>
   );
 }

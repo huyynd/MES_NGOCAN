@@ -828,13 +828,6 @@ function OrderVoucher({ id, onBack }) {
           <div><div className="font-medium">Khách hàng</div><div className="text-slate-400 text-xs">(Ký, ghi rõ họ tên)</div></div>
         </div>
       </div>
-
-      <style>{`@media print {
-        body * { visibility: hidden !important; }
-        .print-area, .print-area * { visibility: visible !important; }
-        .print-area { position: absolute; left: 0; top: 0; width: 100%; border: none !important; }
-        .no-print { display: none !important; }
-      }`}</style>
     </div>
   );
 }
