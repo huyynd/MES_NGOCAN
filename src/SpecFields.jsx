@@ -4,7 +4,7 @@ import React from "react";
 import { inputCls } from "./ui.js";
 import { useSpecDefs, splitNU } from "./specs.js";
 
-export function SpecFields({ specs, onChange, disabled, parseNumberUnit = splitNU }) {
+export function SpecFields({ specs, onChange, disabled }) {
   const get = (n) => specs?.[n] || "";
   const setV = (n, v) => { const next = { ...specs }; if (v) next[n] = v; else delete next[n]; onChange(next); };
   const defs = useSpecDefs();
@@ -28,16 +28,16 @@ export function SpecFields({ specs, onChange, disabled, parseNumberUnit = splitN
             </select>
           </label>
         );
-        if (spec.kind === "num") { const { num } = parseNumberUnit(get(spec.name)); return (
+        if (spec.kind === "num") { const { num } = splitNU(get(spec.name)); return (
           <label key={spec.name}>{lbl}
             <div className="relative">
-              <input type="number" className={cls + " pr-10"} disabled={disabled} value={num} placeholder="0"
+              <input type="number" step="any" className={cls + " pr-10"} disabled={disabled} value={num} placeholder="0"
                 onChange={(e) => setV(spec.name, e.target.value ? `${e.target.value} ${spec.unit}` : "")} />
               <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs pointer-events-none">{spec.unit}</span>
             </div>
           </label>
         ); }
-        const { num, unit } = parseNumberUnit(get(spec.name)); const cu = unit || spec.units[0];
+        const { num, unit } = splitNU(get(spec.name)); const cu = unit || spec.units[0];
         // Bỏ "w-full" của inputCls: trong flex nó ép ô số co lại chỉ còn mũi tên tăng/giảm
         const clsFlex = cls.replace("w-full ", "");
         return (
