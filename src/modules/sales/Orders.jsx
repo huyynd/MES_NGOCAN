@@ -2,11 +2,14 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useAppSettings } from "../../appSettings.js";
 import { Link } from "react-router-dom";
 import { RotateCcw, Plus, Trash2, Pencil, ArrowLeft, Save, FileText, Printer, Copy, Upload, CheckCircle, XCircle, AlertCircle, CalendarClock, Lock } from "lucide-react";
-import { resource, salesOrders as salesOrdersApi, planning } from "../../mesApi.js";
+import { resource, salesOrders as salesOrdersApi, planning, production } from "../../mesApi.js";
+import { latestOrderId, prefillStages } from "./quickAllocate.js";
 import { DEFAULT_STAGES, stageFactory } from "../../productionDefaults.js";
 import { usePerm } from "../../perm.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
 import {  inputCls, fmt, fmtDate, fmtDateTime, statusClass, dueTone , toast, todayYmd, fmtDec } from "../../ui.js";
-import { PageHeader, ListHeader, Section, usePager, DataTable, UnitSelect, DateInput, Logo, SearchSelect, useSaving, LoadError, DialogBehavior, confirmClose, LsxProgressChip } from '../../components.jsx';
+import { PageHeader, ListHeader, Section, usePager, DataTable, UnitSelect, DateInput, Logo, SearchSelect, useSaving, LoadError, DialogBehavior, confirmClose, LsxProgressChip, Select } from '../../components.jsx';
 import { specShort } from "../../specs.js";
 import { SpecFields } from "../../SpecFields.jsx";
 import * as XLSX from "xlsx";
@@ -124,38 +127,10 @@ function QuickAllocateModal({ orderId, orderItems, lookups, onClose, onDone }) {
             setBatchItems(mine);
             setQty(Object.fromEntries(mine.map((i) => [i.item_id, String(Number(i.remaining ?? i.quantity) || 0)])));
 
-            // Nạp công đoạn: thử dùng phân bổ từ LSX gần nhất trước, fallback về quy trình template
-            const productId = mine[0]?.product_id;
-            if (productId) {
-              let stagesLoaded = false;
-              // Thử lấy tasks từ LSX cuối cùng của đơn hàng này
-              const allLsx = (orderItems || []).flatMap((it) => it.production_orders || []);
-              if (allLsx.length) {
-                try {
-                  // Lấy LSX mới nhất (phần tử cuối)
-                  const latestLsx = allLsx[allLsx.length - 1];
-                  const tasks = await production.getTasks(latestLsx.id);
-                  if (tasks && tasks.length && !cancel) {
-                    const rows = tasks.map((t, i) => ({
-                      _k: i,
-                      name: t.name || t.stage || '',
-                      stage: t.stage || 'Thổi',
-                      machine_id: t.machine_id || '',
-                      shift: t.shift || '',
-                      assigned_team: t.assigned_team || '',
-                      assigned_worker: t.assigned_worker || '',
-                    }));
-                    if (!cancel) { setStages(rows); stagesLoaded = true; }
-                  }
-                } catch { /* fallback về công đoạn theo loại SP */ }
-              }
-              // Chưa có từ LSX → công đoạn mặc định Thổi + Cắt (không dùng Quy trình công nghệ).
-              if (!stagesLoaded) {
-                const rows = DEFAULT_STAGES.map((stage, i) => (
-                  { _k: i, name: stage, stage, machine_id: '', shift: '', assigned_team: stageFactory(stage), assigned_worker: '' }));
-                if (!cancel) setStages(rows);
-              }
-            }
+            // Điền sẵn máy + người của lệnh gần nhất; không xem được lệnh đó thì để trống cho người dùng chọn
+            const lastId = latestOrderId(orderItems);
+            const tasks = lastId ? await production.getTasks(lastId).catch(() => []) : [];
+            if (!cancel) setStages(prefillStages(tasks, lookups));
           }
         }
       } catch (e) { toast.error('Lỗi tải dữ liệu: ' + e.message); }
@@ -267,16 +242,16 @@ function QuickAllocateModal({ orderId, orderItems, lookups, onClose, onDone }) {
                           <td className="px-3 py-2 text-slate-400 font-semibold">{idx + 1}</td>
                           <td className="px-3 py-2"><span className="font-medium text-slate-700">{s.name}</span><span className="text-slate-400"> · {s.stage}</span></td>
                           <td className="px-2 py-2">
-                            <select className={inputCls + ' py-1'} value={s.machine_id} onChange={(e) => setStage(s._k, 'machine_id', e.target.value)}>
+                            <Select className={inputCls + ' py-1'} value={s.machine_id} onChange={(e) => setStage(s._k, 'machine_id', e.target.value)}>
                               <option value="">-- Chọn máy --</option>
                               {machinesOf(s.assigned_team).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                            </select>
+                            </Select>
                           </td>
                           <td className="px-2 py-2">
-                            <select className={inputCls + ' py-1'} value={s.assigned_worker} onChange={(e) => setStage(s._k, 'assigned_worker', e.target.value)}>
+                            <Select className={inputCls + ' py-1'} value={s.assigned_worker} onChange={(e) => setStage(s._k, 'assigned_worker', e.target.value)}>
                               <option value="">-- Công nhân --</option>
                               {workersOf(s.assigned_team).map((e) => <option key={e.id} value={e.name}>{e.name}{e.position ? ` · ${e.position}` : ''}</option>)}
-                            </select>
+                            </Select>
                           </td>
                         </tr>
                       ))}
@@ -306,7 +281,7 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
   const moneyPerm = fpermSecret("orders", "amounts"); // 'edit' | 'view' | 'hidden'
   const showMoney = moneyPerm !== "hidden";
   const today = todayYmd(); // giờ VN
-  const [editing, setEditing] = useState(!editId); // tạo mới = sửa ngay; mở sẵn = xem
+  const [savedStatus, setSavedStatus] = useState(null); // trạng thái lúc tải: chỉ gửi khi người dùng thật sự đổi
   const [allocating, setAllocating] = useState(false);
   const [f, setF] = useState({ customer_id: "", order_date: today, due_date: "", status: "Mới", note: "", priority: "Trung bình", mix_ratio: [], has_vat: true });
   const [items, setItems] = useState([{ _k: 1, product_id: "", quantity: "", unit: "", specs: {}, core_weight: "", total_weight: "", note: "", planned_start_date: "", planned_end_date: "", material_type: null, unit_price: "" }]);
@@ -316,8 +291,8 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
   const vatRate = f.has_vat ? 1 + vatPct / 100 : 1; // Có VAT: cộng vatPct% · Không VAT: giữ nguyên thành tiền
 
   const loadData = useCallback(() => {
-    if (!editId) return;
-    ordersApi.get(editId).then((d) => {
+    if (!editId) return Promise.resolve();
+    return ordersApi.get(editId).then((d) => {
       setCloseInfo({
         can_close_period: d.can_close_period, close_window_open: d.close_window_open, close_window_day: d.close_window_day,
         blocking_production_orders: d.blocking_production_orders || [],
@@ -325,12 +300,14 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
         closed_by_name: d.closed_by_name ?? null, closed_at: d.closed_at ?? null,
         unshipped_amount: d.unshipped_amount ?? null,
       });
-      setRecCode(d.order_code || ""); setF({ customer_id: d.customer_id, order_date: d.order_date?.slice(0, 10) || today, due_date: d.due_date?.slice(0, 10) || "", status: d.status, note: d.note || "", priority: d.priority || "Trung bình", mix_ratio: d.mix_ratio || [], has_vat: d.has_vat !== false });
+      setSavedStatus(d.status); setRecCode(d.order_code || ""); setF({ customer_id: d.customer_id, order_date: d.order_date?.slice(0, 10) || today, due_date: d.due_date?.slice(0, 10) || "", status: d.status, note: d.note || "", priority: d.priority || "Trung bình", mix_ratio: d.mix_ratio || [], has_vat: d.has_vat !== false });
       setItems((d.items || []).map((it, i) => ({ _k: i + 1, id: it.id, product_id: it.product_id, quantity: it.quantity, unit: it.unit || "", unshipped_qty: it.unshipped_qty ?? null, specs: it.specs || {}, core_weight: it.core_weight ?? "", total_weight: it.total_weight ?? "", note: it.note || "", planned_start_date: it.planned_start_date?.slice(0, 10) || "", planned_end_date: it.planned_end_date?.slice(0, 10) || "", actual_start_date: it.actual_start_date || null, actual_end_date: it.actual_end_date || null, materials: it.materials || [], production_orders: it.production_orders || [], material_type: it.material_type || null, mix_ratio: it.mix_ratio || [], unit_price: it.unit_price ?? "" })));
       setSeq((d.items?.length || 0) + 1);
-    }).catch((e) => toast.error("Lỗi tải đơn: " + e.message));
+    }).catch((e) => { toast.error("Lỗi tải đơn: " + e.message); return false; });
   }, [editId]); // eslint-disable-line
   useEffect(() => { loadData(); }, [loadData]);
+  const mode = useEditMode(editId && `/sales-orders/${editId}`, loadData); // tạo mới = sửa ngay; mở sẵn = xem, bấm Sửa mới giữ khóa
+  const { editing } = mode;
 
   // Sao chép từ đơn nguồn → đơn mới (không gắn editId nên Lưu sẽ tạo mới)
   useEffect(() => {
@@ -369,9 +346,10 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
     if (!valid.length) return toast.error("Cần ít nhất 1 dòng hàng");
     try {
       if (editId) {
-        await ordersApi.update(editId, { ...f, items: valid });
+        const { status, ...rest } = f; // không đổi trạng thái thì không gửi: sản xuất / giao hàng có thể vừa tự cập nhật
+        await ordersApi.update(editId, { ...rest, ...(status !== savedStatus ? { status } : {}), items: valid });
         toast.success("Đã lưu thành công");
-        setEditing(false); loadData(); // ở lại màn chi tiết, không thoát ra list
+        mode.stop(); // ở lại màn chi tiết, không thoát ra list
       } else {
         const created = await ordersApi.create({ ...f, items: valid });
         toast.success("Đã lưu thành công"); onSaved(created?.id); // tạo mới → ở lại màn chi tiết của bản ghi vừa tạo
@@ -422,12 +400,14 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
           ))}
           {closedManually && closeInfo?.can_close_period && <button type="button" onClick={doReopenOrder} className="btn-ghost"><RotateCcw size={16} aria-hidden="true" /> Hủy hoàn thành</button>}
           {closeInfo?.can_close_period && editId && <SalesOrderCloseLogButton orderId={editId} orderCode={recCode} />}
-          {can("orders", "edit") && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
+          {can("orders", "edit") && <EditButton mode={mode} />}
           {can("orders", "delete") && ["Mới", "Đã hủy"].includes(f.status) && <button onClick={del} className="btn-ghost" style={{ color: "#e11d48" }}><Trash2 size={16} /> Xóa</button>}
         </>) : (<>
-          {editId && <button onClick={() => { setEditing(false); loadData(); }} className="btn-ghost">Hủy</button>}
-          <button onClick={() => guard(save)} disabled={saving} className="btn-primary"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu đơn hàng"}</button>
+          {editId && <button onClick={mode.stop} disabled={saving} className="btn-ghost">Hủy</button>}
+          <button onClick={() => guard(save)} disabled={saving || !mode.canSave} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu đơn hàng"}</button>
         </>)} />
+
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
 
       <fieldset disabled={!editing} className="space-y-5">
       <Section title="Thông tin đơn hàng">
@@ -439,14 +419,14 @@ function OrderForm({ lookups, editId, copyId, onBack, onSaved, onPrint, onCreate
         </Field>}
         {!fhid("status") && <Field label="Trạng thái">
           {/* Đơn mới luôn "Mới" (backend cũng ép) → khóa khi tạo / sao chép */}
-          <select className={inputCls} disabled={fdis("status") || !editId} title={!editId ? "Đơn mới luôn ở trạng thái Mới" : undefined} value={f.status} onChange={(e) => set("status", e.target.value)}>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
+          <Select className={inputCls} disabled={fdis("status") || !editId} title={!editId ? "Đơn mới luôn ở trạng thái Mới" : undefined} value={f.status} onChange={(e) => set("status", e.target.value)}>{STATUSES.map((s) => <option key={s}>{s}</option>)}</Select>
         </Field>}
         {!fhid("priority") && <Field label="Độ ưu tiên">
-          <select className={inputCls} disabled={fdis("priority")} value={f.priority} onChange={(e) => set("priority", e.target.value)}>
+          <Select className={inputCls} disabled={fdis("priority")} value={f.priority} onChange={(e) => set("priority", e.target.value)}>
             <option value="Cao">Cao (Gấp)</option>
             <option value="Trung bình">Trung bình</option>
             <option value="Thấp">Thấp</option>
-          </select>
+          </Select>
         </Field>}
         {!fhid("order_date") && <Field label="Ngày đặt"><DateInput className={inputCls} disabled={fdis("order_date")} value={f.order_date} onChange={(e) => set("order_date", e.target.value)} /></Field>}
         {!fhid("due_date") && <Field label="Ngày giao"><DateInput className={inputCls} disabled={fdis("due_date")} value={f.due_date} onChange={(e) => set("due_date", e.target.value)} /></Field>}

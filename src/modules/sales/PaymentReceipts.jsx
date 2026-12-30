@@ -6,6 +6,8 @@ import { Plus, RotateCcw, Save, Ban, Wallet, Pencil, ArrowRight } from "lucide-r
 import { useLocation, useNavigate } from "react-router-dom";
 import { paymentReceipts as api } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
 import { inputCls, fmt, fmtDate, statusClass, toast, todayYmd } from "../../ui.js";
 import { PageHeader, Section, ListHeader, DataTable, SearchSelect, DateInput } from "../../components.jsx";
 import { MoneyInput, DebtBanner, LevelBadge, vnd } from "./debtUi.jsx";
@@ -29,23 +31,24 @@ function ReceiptForm({ lookups, id, onBack, onSaved }) {
   const isNew = !id;
   const [f, setF] = useState(EMPTY);
   const [rec, setRec] = useState(null);          // phiếu đã lưu (chế độ xem)
-  const [editing, setEditing] = useState(isNew);
   const [info, setInfo] = useState(null);        // công nợ hiện tại của khách
   const [busy, setBusy] = useState(false);
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }));
 
   const load = useCallback(() => {
-    if (!id) return;
-    api.get(id).then((r) => {
+    if (!id) return Promise.resolve();
+    return api.get(id).then((r) => {
       setRec(r);
       setF({
         customer_id: r.customer_id, pay_date: r.pay_date?.slice(0, 10) || "", invoice_date: r.invoice_date?.slice(0, 10) || "",
         payer_name: r.payer_name || "", method: r.method, content: r.content || "", amount: Number(r.amount),
         invoice_no: r.invoice_no || "", sales_order_ids: r.sales_order_ids || [],
       });
-    }).catch((e) => toast.error("Lỗi tải phiếu: " + e.message));
+    }).catch((e) => { toast.error("Lỗi tải phiếu: " + e.message); return false; });
   }, [id]);
   useEffect(() => { load(); }, [load]);
+  const mode = useEditMode(id && `/payment-receipts/${id}`, load);
+  const { editing } = mode;
 
   // S-05: lỗi tải công nợ → báo + Thử lại (trước đây im lặng: mất xem trước phân bổ & hỏi trả dư)
   const [infoErr, setInfoErr] = useState(false);
@@ -94,7 +97,7 @@ function ReceiptForm({ lookups, id, onBack, onSaved }) {
       } else {
         await api.update(id, f);
         toast.success("Đã cập nhật phiếu");
-        setEditing(false); load();
+        mode.stop();
       }
     } catch (e) { toast.error("Lỗi lưu phiếu: " + e.message); }
     finally { setBusy(false); }
@@ -116,13 +119,14 @@ function ReceiptForm({ lookups, id, onBack, onSaved }) {
     <div className="space-y-5">
       <PageHeader title={isNew ? "Lập phiếu thanh toán" : `Phiếu thanh toán ${rec?.receipt_code || ""}`} onBack={onBack}
         actions={!isNew && !editing ? (<>
-          {canEdit && !cancelled && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
+          {canEdit && !cancelled && <EditButton mode={mode} />}
           {canEdit && !cancelled && <button onClick={cancel} className="btn-ghost" style={{ color: "#e11d48" }}><Ban size={16} /> Hủy phiếu</button>}
         </>) : (<>
-          {!isNew && <button onClick={() => { setEditing(false); load(); }} className="btn-ghost">Thôi</button>}
-          <button onClick={save} disabled={busy} className="btn-primary"><Save size={16} /> Lưu phiếu</button>
+          {!isNew && <button onClick={mode.stop} disabled={busy} className="btn-ghost">Thôi</button>}
+          <button onClick={save} disabled={busy || !mode.canSave} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"><Save size={16} /> Lưu phiếu</button>
         </>)} />
 
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
       {cancelled && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           <b>Phiếu đã hủy</b>{rec.cancelled_by_name ? ` bởi ${rec.cancelled_by_name}` : ""} lúc {fmtDate(rec.cancelled_at)} — lý do: {rec.cancel_reason}

@@ -13,6 +13,26 @@
 > Migrate **không** tự chạy khi deploy: mỗi lần chạy sẽ áp lại toàn bộ các mục sửa dữ liệu
 > lên PRD — cần sao lưu trước nên để người chạy chủ động.
 
+## Bản gộp nhánh chấm công (nhánh `gop/main-vao-mobile-hr`, 2026-12-30)
+Mang lên cùng lúc: chấm công & nghỉ phép, PIN công nhân, phân quyền theo đội, chế độ công nhân trên tablet,
+khóa sửa dùng chung, và cân điện tử cuộn Thổi (chưa có trên GitHub `main`).
+
+Làm ngoài giờ sản xuất, đúng thứ tự:
+1. **Sao lưu DB PRD.**
+2. **Khai báo trên Render** (backend) — thiếu thì ảnh chấm công lưu vào ổ tạm của máy chủ và **mất khi khởi động lại**:
+   `PHOTO_STORE=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (bí mật, chỉ điền trên Render), `PHOTO_BUCKET=hr-photos`.
+   Trên Supabase → Storage tạo bucket `hr-photos` ở chế độ **Private**.
+3. **Migrate** với `DATABASE_URL` của PRD (có tới mục 55), ngay trước khi đưa code. Chạy code mới mà chưa migrate thì màn hình sẽ lỗi.
+   Đã thử: nâng từ đúng cấu trúc GitHub `main`, chạy 2 lần, kết quả giống CSDL dựng mới.
+   **Không** chạy `scripts/seed_hr.js` trên PRD (dữ liệu mẫu).
+4. **Gộp nhánh vào `main`** trên GitHub → Render và Vercel tự dựng.
+5. **Kiểm nhanh** như Quy trình chung, thêm: menu "Chấm công & Nghỉ phép" hiện với admin.
+6. **Thiết lập lần đầu** (migrate chỉ tạo sẵn Xưởng Thổi, Xưởng Cắt, Văn phòng): Đơn vị sản xuất → Thêm tổ, chọn Công đoạn,
+   Tổ trưởng, nhân viên, ca; rồi Cấu hình chấm công → "Nhân viên & PIN" → đặt PIN từng người.
+7. **App mobile** ở repo riêng (`huyynd/MES_MOBILE`, nhánh `main`): `eas.json` đã trỏ tới máy chủ PRD. Chỉ dựng và phát APK **sau khi** PRD đã chạy bản này.
+
+Quay lại: trên GitHub revert lần gộp để về code cũ; cột / bảng mới để nguyên. Chỉ khôi phục bản sao lưu DB khi dữ liệu hỏng.
+
 ## Việc còn chờ trên PRD
 
 | Nhánh / commit | Cần migrate? | Nội dung |

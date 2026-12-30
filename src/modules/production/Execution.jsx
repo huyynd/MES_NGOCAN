@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Save, RotateCcw, Factory, CalendarClock, Package, Boxes, AlertTriangle, Play, Pause, CheckCircle2 } from "lucide-react";
+import { Save, RotateCcw, Factory, CalendarClock, Package, Boxes, AlertTriangle, Play, Pause, CheckCircle2, UserCog } from "lucide-react";
 import { production } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
-import { ListHeader, useRemembered, LoadError, DialogBehavior, confirmClose } from "../../components.jsx";
+import { ListHeader, useRemembered, LoadError, DialogBehavior, confirmClose, Select } from "../../components.jsx";
 import {  inputCls, fmt, fmtDate, statusClass , toast } from "../../ui.js";
+import ReassignModal from "./ReassignModal.jsx";
 
 /* ---- Modal: NVL thực tế sử dụng (gợi ý từ BOM) → trừ tồn kho ---- */
 function MaterialModal({ task, canEdit, completeMode = false, onClose }) {
@@ -93,6 +94,7 @@ function TaskCard({ t, canEdit, onSaved, lookups }) {
   const [actual, setActual] = useState(t.actual_qty ?? "");
   const [saving, setSaving] = useState(false);
   const [showMat, setShowMat] = useState(false);
+  const [showReassign, setShowReassign] = useState(false);
   const [matMode, setMatMode] = useState(null); // "view" | "complete"
   useEffect(() => { setActual(t.actual_qty ?? ""); }, [t.id]); // eslint-disable-line
 
@@ -205,6 +207,9 @@ function TaskCard({ t, canEdit, onSaved, lookups }) {
             <div className="text-sm font-semibold text-slate-800">{fmt(t.actual_qty)} {t.unit || ""}</div>
           </div>
         )}
+        {!isDone && t.needs_worker && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{t.assigned_worker ? `${t.assigned_worker} không thuộc tổ ${t.stage} — cần giao lại.` : "Việc này chưa giao cho ai."}</div>
+        )}
         <div className="text-[11px] text-slate-400 pt-1">Ghi SL thực & Hoàn thành ở màn <b>Chi tiết lệnh sản xuất</b>.</div>
 
         {/* Nút điều khiển sản xuất theo trạng thái (chỉ đổi trạng thái vận hành) */}
@@ -218,10 +223,14 @@ function TaskCard({ t, canEdit, onSaved, lookups }) {
             {isRunning && (
               <button onClick={pause} disabled={saving} className="btn-ghost text-amber-600 border-amber-200 hover:bg-amber-50"><Pause size={16} /> Tạm dừng</button>
             )}
+            {!isDone && t.can_reassign && (
+              <button onClick={() => setShowReassign(true)} disabled={saving} className="btn-ghost"><UserCog size={16} /> {t.assigned_worker ? "Giao lại" : "Giao việc"}</button>
+            )}
           </div>
         )}
       </div>
 
+      {showReassign && <ReassignModal task={t} onClose={() => setShowReassign(false)} onSaved={onSaved} />}
       {showMat && <MaterialModal task={t} canEdit={canEdit} completeMode={matMode === "complete"}
         onClose={(saved) => { const wasComplete = matMode === "complete"; setShowMat(false); setMatMode(null); if (wasComplete && saved) finishComplete(); else if (saved) onSaved?.(); }} />}
     </div>
@@ -260,19 +269,19 @@ export default function ExecutionModule({ lookups }) {
           {lockedTeam ? (
             <div className={inputCls + " bg-slate-100 text-slate-600 flex items-center"}>Đội: <b className="ml-1">{lockedTeam}</b></div>
           ) : (
-            <select className={inputCls} value={filters.team} onChange={(e) => setTeam(e.target.value)}>
+            <Select className={inputCls} value={filters.team} onChange={(e) => setTeam(e.target.value)}>
               <option value="">Đội: tất cả</option>
               {teams.map((t) => <option key={t} value={t}>Đội: {t}</option>)}
-            </select>
+            </Select>
           )}
-          <select className={inputCls} value={filters.worker} onChange={(e) => setFilters({ ...filters, worker: e.target.value })}>
+          <Select className={inputCls} value={filters.worker} onChange={(e) => setFilters({ ...filters, worker: e.target.value })}>
             <option value="">Công nhân: tất cả</option>
             {workers.map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
-          </select>
-          <select className={inputCls} value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+          </Select>
+          <Select className={inputCls} value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
             <option value="">Trạng thái: tất cả</option>
             {TASK_STATUSES.map((s) => <option key={s}>{s}</option>)}
-          </select>
+          </Select>
         </div>
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Factory size={16} /> <b className="text-slate-800">{todo}</b> việc cần làm / {rows.length} tổng

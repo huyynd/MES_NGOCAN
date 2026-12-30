@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { requirePerm } = require('../../core/requireAuth');
 const ctrl = require('./productController');
+const { productLock } = require('./engineeringLocks');
 const { uuidParam } = require('../../core/lib/validate');
 // :id không phải UUID → 404 trước khi chạm CSDL
 router.param('id', uuidParam('Không tìm thấy sản phẩm'));
@@ -17,7 +18,8 @@ router.post('/:id/attachments', requirePerm('products:edit'), ctrl.addAttachment
 router.get('/:id/attachments/:attId/file', ctrl.getAttachmentFile);
 router.delete('/:id/attachments/:attId', requirePerm('products:edit'), ctrl.deleteAttachment);
 router.get('/:id', ctrl.getProductById);
-router.put('/:id', requirePerm('products:edit'), ctrl.updateProduct);
-router.delete('/:id', requirePerm('products:delete'), ctrl.softDeleteProduct);
+router.put('/:id', requirePerm('products:edit'), productLock.requireHeld, ctrl.updateProduct);
+router.delete('/:id', requirePerm('products:delete'), productLock.requireFree, ctrl.softDeleteProduct);
+productLock.mount(router, '/:id', { view: requirePerm('products:view'), edit: requirePerm('products:edit') });
 
 module.exports = router;

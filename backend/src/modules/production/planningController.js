@@ -1,5 +1,8 @@
 // backend/controllers/planningController.js
 const db = require('../../core/db');
+const { gateErrorResponse } = require('./materialGate');
+const { assertWorkersMatchStage, stageScope } = require('../../core/lib/stageScope');
+const { orderVisibleSql, productForStagesSql, applyStageView } = require('./stageView');
 const { allocRollCode } = require('../../core/lib/rolls');
 const { stockAvailability } = require('../../core/lib/availability');
 const { finalStageSql } = require('../../core/lib/finalStage');
@@ -21,6 +24,8 @@ exports.groups = async (req, res) => {
     } else if (req.query.pending !== 'false') {
       statusFilter = `AND po.status IN ('Chờ duyệt','Đã lên kế hoạch','Chờ nguyên vật liệu')`;
     }
+    const { stages } = await stageScope(req); // đội nào thấy lệnh + số liệu của đội đó
+    if (stages) { params.push(stages); statusFilter += ` AND ${orderVisibleSql(`$${params.length}`)}`; }
     const { rows } = await db.query(`
       SELECT po.id, po.order_code, po.quantity, po.unit, po.due_date, po.status,
              po.attr_color, po.attr_size, po.attr_thickness, po.group_key,
@@ -40,6 +45,7 @@ exports.groups = async (req, res) => {
       WHERE po.is_deleted = FALSE ${statusFilter}
       ORDER BY CASE WHEN po.priority = 'Cao' THEN 1 WHEN po.priority = 'Trung bình' THEN 2 ELSE 3 END, po.due_date NULLS LAST, po.created_at
     `, params);
+    await applyStageView(rows, stages);
 
     const map = new Map();
     for (const r of rows) {
@@ -66,7 +72,7 @@ exports.groups = async (req, res) => {
       if (!a.earliest_due) return 1; if (!b.earliest_due) return -1;
       return a.earliest_due < b.earliest_due ? -1 : 1;
     });
-    res.json({ groups, total_orders: rows.length });
+    res.json({ groups, total_orders: rows.length, stages });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi gom nhóm kế hoạch' }); }
 };
 
@@ -76,8 +82,9 @@ exports.groups = async (req, res) => {
  * gom thành lô theo (sản phẩm + màu + kích thước + độ dày),
  * sắp xếp các lô theo NGÀY GIAO sớm nhất (ưu tiên #1).
  */
-exports.fromOrders = async (_req, res) => {
+exports.fromOrders = async (req, res) => {
   try {
+    const { stages } = await stageScope(req);
     const { rows } = await db.query(`
       SELECT it.id AS item_id, it.product_id, it.quantity, it.planned_qty, it.unit,
              (it.quantity - it.planned_qty) AS remaining,
@@ -89,9 +96,9 @@ exports.fromOrders = async (_req, res) => {
       JOIN products p ON p.id = it.product_id
       LEFT JOIN customers c ON c.id = so.customer_id
       WHERE so.is_deleted = FALSE AND so.status IN ('Mới','Đang sản xuất')
-        AND (it.quantity - it.planned_qty) > 0
+        AND (it.quantity - it.planned_qty) > 0 ${stages ? `AND ${productForStagesSql('$1')}` : ''}
       ORDER BY CASE WHEN so.priority = 'Cao' THEN 1 WHEN so.priority = 'Trung bình' THEN 2 ELSE 3 END, so.due_date NULLS LAST, so.created_at
-    `);
+    `, stages ? [stages] : []);
 
     const map = new Map();
     for (const r of rows) {
@@ -169,6 +176,8 @@ exports.generate = async (req, res) => {
       if (bad.length) return bail(`Máy ${bad.map((m) => `${m.machine_code} ${m.name}`).join(', ')} đang "Bảo trì" — không xếp lịch được.`);
     }
 
+    await assertWorkersMatchStage(client, stages.map((s) => ({ stage: s.stage, worker: s.assigned_worker }))); // không giao sai công đoạn
+
     // Máy/trạng thái cấp lệnh: nếu phân bổ theo công đoạn thì lấy máy của công đoạn đầu để hiển thị
     const headMachine = machine_id || (stages[0] && stages[0].machine_id) || null;
     const status = (headMachine || stages.length) ? 'Đã lên kế hoạch' : 'Chờ duyệt';
@@ -230,7 +239,7 @@ exports.generate = async (req, res) => {
     await client.query('COMMIT');
     res.status(201).json({ created });
   } catch (err) {
-    await client.query('ROLLBACK'); console.error(err);
+    await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err);
     res.status(500).json({ message: 'Lỗi khi sinh lệnh sản xuất từ kế hoạch' });
   } finally { client.release(); }
 };
@@ -242,12 +251,14 @@ exports.generate = async (req, res) => {
  */
 exports.materialRequirements = async (req, res) => {
   try {
-    // 1) Lệnh SX cần sản xuất
+    // 1) Lệnh SX cần sản xuất (người thuộc đội: chỉ lệnh có việc của đội)
+    const { stages } = await stageScope(req);
     const orders = (await db.query(`
       SELECT po.id, po.order_code, po.product_id, po.quantity, p.product_name
       FROM production_orders po JOIN products p ON p.id = po.product_id
       WHERE po.is_deleted = FALSE AND po.status IN ('Chờ duyệt','Đã lên kế hoạch','Chờ nguyên vật liệu','Đang sản xuất')
-    `)).rows;
+        ${stages ? `AND ${orderVisibleSql('$1')}` : ''}
+    `, stages ? [stages] : [])).rows;
 
     // 2) BOM mới nhất còn hiệu lực cho mỗi sản phẩm đầu ra
     const bomHeads = (await db.query(`

@@ -60,7 +60,7 @@ setInterval(() => {
   for (const [key, e] of loginAttempts) {
     if (e.lockedUntil ? e.lockedUntil < now : now - e.firstAt > LOCK_MS) loginAttempts.delete(key);
   }
-}, 60 * 60 * 1000).unref(); // không giữ tiến trình sống (test tích hợp treo không thoát)
+}, 60 * 60 * 1000).unref(); // [HR-G1] unref: không giữ tiến trình sống (test tự động) — 2026-10-22, CHƯA PHÁT HÀNH
 
 // ── Password helpers ──────────────────────────────────────────────────────────
 function hashPassword(pw) {
@@ -158,9 +158,7 @@ exports.logout = async (req, res) => {
   const payload = exports.decodeToken(token);
   if (payload?.jti && payload.exp) {
     try {
-      await db.query(
-        `INSERT INTO revoked_tokens (jti, user_id, expires_at) VALUES ($1, $2, to_timestamp($3)) ON CONFLICT (jti) DO NOTHING`,
-        [payload.jti, payload.userId || null, payload.exp]);
+      await exports.revokeSession(payload);
       await db.query(`DELETE FROM revoked_tokens WHERE expires_at < now()`); // dọn phiên đã hết hạn
     } catch (e) { console.error('[logout] revoke', e.message); }
   }
@@ -231,16 +229,33 @@ exports.isSessionActive = async (payload, client = db) => {
 };
 
 exports.hashPassword = hashPassword;
+// [HR-MOBILE] Dùng chung cho chấm công bằng tài khoản trên tablet của tổ (kioskController.identifyAccount):
+// cùng cách kiểm mật khẩu + cùng bộ đếm sai/khóa với màn đăng nhập.
+exports.verifyPassword = verifyPassword;
+exports.loginGuard = { checkBruteForce, recordFailedLogin, clearFailedLogin };
 
 // Giải mã + kiểm chữ ký/hạn token → payload { userId, tv, jti, exp } hoặc null
 exports.decodeToken = (token) => {
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    return payload && payload.userId ? payload : null;
+    return payload && payload.userId && !payload.scope ? payload : null; // mã có scope (máy chung của tổ) không phải phiên đăng nhập
   } catch (err) {
     return null;
   }
 };
+
+// Phiên giới hạn của máy chung (scope 'station' | 'worker'): chỉ stationAuth.js nhận, mọi API thường từ chối.
+exports.signScoped = (payload, expiresIn) => jwt.sign(payload, JWT_SECRET, { expiresIn });
+exports.decodeScoped = (token, scope) => {
+  try {
+    const p = jwt.verify(token, JWT_SECRET);
+    return p && p.userId && p.scope === scope ? p : null;
+  } catch { return null; }
+};
+/** Thu hồi mọi mã mang jti này (đăng xuất, thoát chế độ công nhân). */
+exports.revokeSession = (payload) => db.query(
+  `INSERT INTO revoked_tokens (jti, user_id, expires_at) VALUES ($1, $2, to_timestamp($3)) ON CONFLICT (jti) DO NOTHING`,
+  [payload.jti, payload.userId || null, payload.exp]);
 
 // Verify token helper (giữ cho tương thích) → userId hoặc null
 exports.verifyToken = (token) => exports.decodeToken(token)?.userId || null;

@@ -102,10 +102,8 @@ function reverseBlockedMessage(orderCode) {
     + `Muốn bớt NVL, mở lệnh ${orderCode} → mục 'Nguyên vật liệu' → lập phiếu trả NVL cho phần còn thừa.`;
 }
 
-/** Lỗi chặn của cổng NVL — controller trả 400 + câu QT3 (gateErrorResponse). */
-class GateError extends Error {
-  constructor(message) { super(message); this.name = 'GateError'; this.status = 400; }
-}
+// Lỗi chặn của cổng NVL — controller trả 400 + câu QT3 (gateErrorResponse).
+const { GateError, gateErrorResponse } = require('../../core/lib/gateError');
 
 // Trạng thái dòng phân công coi là "đang chạy" (cùng tập recomputeOrder dùng cho anyStarted, trừ Hoàn thành).
 const RUN_TASK_STATUSES = new Set(['Đang sản xuất', 'Dừng sản xuất']);
@@ -143,6 +141,10 @@ function completedMessage(orderCode) {
 function completedRunMessage(orderCode) {
   return `Lệnh ${orderCode} đã hoàn thành nên không chạy thêm dòng phân công nào được. `
     + 'Nếu cần làm tiếp, nhờ Admin bấm "Hủy hoàn thành" ở dòng phân công của lệnh.';
+}
+/** Lệnh đã ĐÓNG tay (chốt cuối tháng) → không chạy việc, không ghi cuộn; áp cả lệnh cũ. order cần { order_code, close_reason }. */
+function assertNotClosed(order) {
+  if (order.close_reason != null) throw new GateError(`Lệnh ${order.order_code} đã đóng — bấm "Hủy hoàn thành" lệnh trước nếu muốn làm tiếp.`);
 }
 async function assertCanRecordOutput(conn, order) {
   if (!(await isOutputBlocked(conn, order))) return;
@@ -278,15 +280,8 @@ async function previewInputCap(conn, { orderId = null, quantity, unit, lines }) 
   return inputCapMessage({ order_code: code, quantity, unit }, rows, (await getAppSettings(conn)).nvl_max_input_percent, baseline);
 }
 
-/** Gọi trong catch của controller (sau ROLLBACK): GateError → 400, trả true. */
-function gateErrorResponse(res, err) {
-  if (!(err instanceof GateError)) return false;
-  res.status(err.status).json({ message: err.message });
-  return true;
-}
-
 module.exports = {
   EPS, isNewFlow, gateMessage, completedMessage, completedRunMessage, reverseBlockedMessage, computeConsumption, getIssuedState, producedQtyLastStage, isQtyReached, canComplete,
-  GateError, RUN_TASK_STATUSES, hasIssuedMaterials, assertCanRun, assertCanRecordOutput, gateErrorResponse, materialsProgress,
+  GateError, assertNotClosed, RUN_TASK_STATUSES, hasIssuedMaterials, assertCanRun, assertCanRecordOutput, gateErrorResponse, materialsProgress,
   nonMaterialError, inputCapError, inputCapMessage, previewInputCap, storedInputKg,
 };

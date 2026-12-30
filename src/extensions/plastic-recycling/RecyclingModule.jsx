@@ -3,8 +3,10 @@ import {
   Recycle, Plus, Trash2, Save, FileText, Scale, CheckCircle2, 
   ArrowRight, Box, Package, Calendar, User, X
 } from "lucide-react";
-import { ListHeader, DataTable, DialogBehavior, confirmClose, DateInput } from "../../components.jsx";
+import { ListHeader, DataTable, DialogBehavior, confirmClose, DateInput, Select } from "../../components.jsx";
 import { recycling, resource } from "../../mesApi.js";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
 import { inputCls, fmt, toast, todayYmd, fmtDate, statusClass } from "../../ui.js";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
@@ -137,6 +139,12 @@ function TicketModal({ ticket, initialStep, warehouses, onClose, onSuccess }) {
 
   // Step 3 Form (Rolls)
   const [rolls, setRolls] = useState(ticket?.rolls || []);
+  // Danh sách cuộn lưu đè cả bảng: bấm Sửa mới giữ khóa và tải bản mới nhất (docs/specs/khoa-sua-dung-chung.md)
+  const mode = useEditMode(ticket && `/recycling/${ticket.id}`, async () => {
+    try { setRolls((await recycling.get(ticket.id)).rolls || []); return true; }
+    catch (e) { toast.error("Lỗi tải cuộn: " + e.message); return false; }
+  });
+  const editRolls = !isCompleted && ticket?.status === 'Đang tái chế' && mode.editing;
 
   // Step 4 Form
   const [s4, setS4] = useState({
@@ -174,6 +182,7 @@ Hoàn thành phiếu?`))) return;
       } else if (step === 3) {
         await recycling.receiveRolls(ticket.id, rolls);
         toast.success("Ghi nhận cuộn thành công");
+        await mode.stop();
         setStep(4); // Move to step 4 without closing
       } else if (step === 4) {
         if (!s4.import_warehouse_id) return toast.error("Vui lòng chọn kho nhập");
@@ -208,6 +217,7 @@ Hoàn thành phiếu?`))) return;
           </button>
         </div>
         <div className="p-6 overflow-y-auto flex-1">
+      <EditLockBar lock={mode.lock} onResume={mode.resume} className="mb-4" />
       <div className="flex items-center gap-2 mb-6 border-b border-slate-100 pb-4">
         {tabs.map((t, idx) => {
           const isActive = step === t.id;
@@ -242,10 +252,10 @@ Hoàn thành phiếu?`))) return;
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-600 mb-1">Kho phế phẩm</label>
-              <select className={inputCls} value={s1.scrap_warehouse_id} onChange={e => setS1({...s1, scrap_warehouse_id: e.target.value})} disabled={isCompleted || ticket}>
+              <Select className={inputCls} value={s1.scrap_warehouse_id} onChange={e => setS1({...s1, scrap_warehouse_id: e.target.value})} disabled={isCompleted || ticket}>
                 <option value="">-- Chọn kho --</option>
                 {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-600 mb-1">Bên thứ 3 (Đơn vị tái chế)</label>
@@ -292,7 +302,7 @@ Hoàn thành phiếu?`))) return;
           <div className="space-y-4">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-700">Danh sách cuộn PE nhận về</h3>
-              {(!isCompleted && ticket.status === 'Đang tái chế') && (
+              {editRolls && (
                 <button onClick={() => setRolls([...rolls, { pe_type: 'Cuộn PE', weight: '', note: '' }])} className="btn-ghost text-sm py-1">
                   <Plus size={16}/> Thêm cuộn
                 </button>
@@ -305,7 +315,7 @@ Hoàn thành phiếu?`))) return;
                   <th className="px-3 py-2">Loại PE</th>
                   <th className="px-3 py-2">Khối lượng (kg)</th>
                   <th className="px-3 py-2">Ghi chú</th>
-                  {(!isCompleted && ticket.status === 'Đang tái chế') && <th className="px-3 py-2 w-10"></th>}
+                  {editRolls && <th className="px-3 py-2 w-10"></th>}
                 </tr>
               </thead>
               <tbody>
@@ -315,15 +325,15 @@ Hoàn thành phiếu?`))) return;
                   <tr key={i} className="border-t border-slate-100">
                     <td className="px-3 py-2">{i + 1}</td>
                     <td className="px-3 py-2">
-                      <input type="text" className={`${inputCls} py-1`} value={r.pe_type} onChange={e => { const nr=[...rolls]; nr[i].pe_type = e.target.value; setRolls(nr); }} disabled={isCompleted || ticket.status !== 'Đang tái chế'} />
+                      <input type="text" className={`${inputCls} py-1`} value={r.pe_type} onChange={e => { const nr=[...rolls]; nr[i].pe_type = e.target.value; setRolls(nr); }} disabled={!editRolls} />
                     </td>
                     <td className="px-3 py-2">
-                      <input type="number" min="0" className={`${inputCls} py-1 text-emerald-600 font-bold`} value={r.weight} onChange={e => { const nr=[...rolls]; nr[i].weight = e.target.value; setRolls(nr); }} disabled={isCompleted || ticket.status !== 'Đang tái chế'} />
+                      <input type="number" min="0" className={`${inputCls} py-1 text-emerald-600 font-bold`} value={r.weight} onChange={e => { const nr=[...rolls]; nr[i].weight = e.target.value; setRolls(nr); }} disabled={!editRolls} />
                     </td>
                     <td className="px-3 py-2">
-                      <input type="text" className={`${inputCls} py-1`} value={r.note} onChange={e => { const nr=[...rolls]; nr[i].note = e.target.value; setRolls(nr); }} disabled={isCompleted || ticket.status !== 'Đang tái chế'} />
+                      <input type="text" className={`${inputCls} py-1`} value={r.note} onChange={e => { const nr=[...rolls]; nr[i].note = e.target.value; setRolls(nr); }} disabled={!editRolls} />
                     </td>
-                    {(!isCompleted && ticket.status === 'Đang tái chế') && (
+                    {editRolls && (
                       <td className="px-3 py-2">
                         <button onClick={() => { const nr=[...rolls]; nr.splice(i, 1); setRolls(nr); }} className="text-red-500 hover:text-red-700 p-1"><Trash2 size={16}/></button>
                       </td>
@@ -368,12 +378,12 @@ Hoàn thành phiếu?`))) return;
 
               <div>
                 <label className="block text-sm font-medium text-slate-600 mb-1">Kho nhập (Kho BTP / NVL)</label>
-                <select className={inputCls} value={s4.import_warehouse_id} onChange={e => setS4({...s4, import_warehouse_id: e.target.value})} disabled={isCompleted || ticket.status !== 'Đang tái chế'}>
+                <Select className={inputCls} value={s4.import_warehouse_id} onChange={e => setS4({...s4, import_warehouse_id: e.target.value})} disabled={isCompleted || ticket.status !== 'Đang tái chế'}>
                   <option value="">-- Chọn kho nhập --</option>
                   {/* Cuộn PE chỉ nhập kho BTP hoặc NVL (backend cũng chặn); phiếu cũ đã chọn kho khác vẫn hiển thị */}
                   {warehouses.filter(w => ['BTP', 'NVL'].includes(w.warehouse_type) || w.id === s4.import_warehouse_id)
                     .map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-                </select>
+                </Select>
               </div>
             </div>
           </div>
@@ -382,13 +392,14 @@ Hoàn thành phiếu?`))) return;
 
       <div className="mt-8 pt-4 border-t border-slate-100 flex justify-end gap-3">
         <button onClick={(e) => confirmClose(e, onClose)} className="btn-ghost">Đóng</button>
+        {step === 3 && ticket?.status === 'Đang tái chế' && !mode.editing && <EditButton mode={mode} />}
         {(!isCompleted && (
           (step === 1 && !ticket) || 
           (step === 2 && ticket.status === 'Chờ cân') || 
-          (step === 3 && ticket.status === 'Đang tái chế') ||
+          (step === 3 && editRolls) ||
           (step === 4 && ticket.status === 'Đang tái chế')
         )) && (
-          <button onClick={nextStep} disabled={loading} className="btn-primary flex items-center gap-2">
+          <button onClick={nextStep} disabled={loading || (step === 3 && !mode.canSave)} className="btn-primary flex items-center gap-2">
             {loading ? "Đang xử lý…" : step === 4 ? <><CheckCircle2 size={16}/> Hoàn thành & nhập kho</> : step === 2 ? "Lưu cân & trừ phế" : step === 3 ? "Lưu cuộn" : "Tạo phiếu"}
           </button>
         )}

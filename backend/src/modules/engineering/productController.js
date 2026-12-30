@@ -8,6 +8,7 @@ const { attachmentError, dataUrlType, inlineOk } = require('../../core/lib/attac
 const PRODUCT_NAME = { table: 'products', nameCol: 'product_name', codeCol: 'product_code', label: 'Sản phẩm' };
 
 // Loại sản phẩm — cho phép chọn nhiều (tên đầy đủ)
+const numOrNull = (v) => (v === undefined || v === null || v === '' ? null : v); // số 0 là giá trị hợp lệ, không coi là trống
 const VALID_TYPES = ['Thành phẩm', 'Bán thành phẩm', 'Nguyên vật liệu'];
 // Chuẩn hoá danh sách loại từ body: trả { types: [...], primary }
 function normalizeTypes(b) {
@@ -125,7 +126,7 @@ exports.createProduct = async (req, res) => {
         product_name, production_area || null, category || null, primary, JSON.stringify(types), product_group || null,
         upUnit(unit), barcode_type || null, tracking_type || null,
         is_pqc_required ?? false, status || 'Hoạt động', description || null,
-        JSON.stringify(attrs), min_quantity || null, JSON.stringify(whLimits),
+        JSON.stringify(attrs), numOrNull(min_quantity), JSON.stringify(whLimits),
       ]
     );
 
@@ -139,6 +140,7 @@ exports.createProduct = async (req, res) => {
 /**
  * PUT /api/products/:id — cập nhật sản phẩm (kèm attributes JSONB)
  */
+// min_quantity: web không có ô này nên không gửi → giữ giá trị đang có (chỉ đổi khi client gửi lên).
 exports.updateProduct = async (req, res) => {
   try {
     const {
@@ -165,14 +167,14 @@ exports.updateProduct = async (req, res) => {
       `UPDATE products SET
          product_name=$1, production_area=$2, category=$3, product_type=$4, product_types=$5::jsonb, product_group=$6,
          unit=$7, barcode_type=$8, tracking_type=$9, is_pqc_required=$10, status=$11,
-         description=$12, attributes=$13::jsonb, min_quantity=$14, warehouse_limits=$15::jsonb
+         description=$12, attributes=$13::jsonb, min_quantity=CASE WHEN $17::boolean THEN $14::numeric ELSE min_quantity END, warehouse_limits=$15::jsonb
        WHERE id=$16 AND is_deleted=FALSE
        RETURNING *`,
       [
         product_name, production_area || null, category || null, primary, JSON.stringify(types), product_group || null,
         upUnit(unit), barcode_type || null, tracking_type || null,
         is_pqc_required ?? false, status || 'Hoạt động', description || null,
-        JSON.stringify(attrs), min_quantity || null, JSON.stringify(whLimits), req.params.id,
+        JSON.stringify(attrs), numOrNull(min_quantity), JSON.stringify(whLimits), req.params.id, min_quantity !== undefined,
       ]
     );
     if (!result.rows.length) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });

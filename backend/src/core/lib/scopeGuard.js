@@ -17,6 +17,7 @@
  */
 const db = require('../db');
 const { getDataScope } = require('../dataScope');
+const { stageScope } = require('./stageScope');
 
 /** Câu thông báo DUY NHẤT cho "không thấy lệnh" — không tìm thấy và ngoài phạm vi dùng chung câu này. */
 const KHONG_THAY_LENH = 'Không tìm thấy lệnh sản xuất';
@@ -57,4 +58,33 @@ function poScopeCond(req, params, factoryCol = 'po.assigned_team') {
   return getDataScope(req, 'production', 'view', { factoryCol, params });
 }
 
-module.exports = { poInScope, denyOutOfScope, poScopeCond, KHONG_THAY_LENH };
+/**
+ * Như poScopeCond nhưng cho danh sách VIỆC (dòng phân công), chủ dự án chốt 2026-12-29:
+ * không có quyền xem Lệnh sản xuất mà có quyền xem Thực thi → thấy việc thuộc công đoạn của ĐỘI MÌNH.
+ * Người chưa gắn đội vẫn cần quyền xem Lệnh sản xuất. Chi tiết lệnh, danh sách lệnh, Gantt, NVL: không dùng hàm này.
+ */
+async function taskScopeCond(req, params, taskAlias = 't', factoryCol = 'po.assigned_team') {
+  const byOrder = getDataScope(req, 'production', 'view', { factoryCol, params });
+  if (byOrder !== '1=0') return byOrder;
+  const { stages } = await stageScope(req);
+  if (!stages) return '1=0';
+  const byExecution = getDataScope(req, 'execution', 'view', { factoryCol, params });
+  if (byExecution === '1=0') return '1=0';
+  params.push(stages);
+  return `(${byExecution} AND ${taskAlias}.stage = ANY($${params.length}::text[]))`;
+}
+
+/** Như denyOutOfScope, cho đường đọc các VIỆC của một lệnh: lệnh phải có việc mà người gọi được xem. */
+async function denyTasksOutOfScope(req, res, poId, conn = db) {
+  if (await poInScope(req, poId, conn)) return false;
+  const params = [poId];
+  const cond = await taskScopeCond(req, params);
+  const { rowCount } = await conn.query(
+    `SELECT 1 FROM production_tasks t JOIN production_orders po ON po.id = t.production_order_id
+      WHERE po.id = $1 AND po.is_deleted = FALSE AND (${cond}) LIMIT 1`, params);
+  if (rowCount) return false;
+  res.status(404).json({ message: KHONG_THAY_LENH });
+  return true;
+}
+
+module.exports = { poInScope, denyOutOfScope, poScopeCond, taskScopeCond, denyTasksOutOfScope, KHONG_THAY_LENH };

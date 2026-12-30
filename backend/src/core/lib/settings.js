@@ -8,6 +8,7 @@ const DEFS = {
   urgent_days:         { group: 'Kế hoạch',   label: 'Đơn "gấp" khi còn ≤ N ngày tới hạn', type: 'int', min: 0, max: 365, def: 5 },
   priority_top:        { group: 'Kế hoạch',   label: 'Số lô ưu tiên hiển thị', type: 'int', min: 1, max: 100, def: 5 },
   scrap_alert_percent: { group: 'Sản xuất',   label: 'Tỷ lệ phế cảnh báo đỏ (%)', type: 'number', min: 0, max: 100, def: 5 },
+  edit_lock_idle_min:  { group: 'Sản xuất',   label: 'Đang sửa mà không thao tác thì tự nhả quyền sửa sau (phút)', type: 'int', min: 1, max: 240, def: 10 },
   schedule_lock_days:  { group: 'Sản xuất',   label: 'Lịch làm việc khóa sửa sau (ngày)', type: 'int', min: 0, max: 365, def: 3 },
   nvl_shortfall_percent: { group: 'Sản xuất', label: 'Lệnh được coi là đủ sản lượng khi thiếu tối đa (%)', type: 'number', min: 0, max: 50, def: 2,
                          hint: 'Lệnh xuất NVL ngay: đạt ≥ (100 − N)% SL lệnh và đã trả hết NVL còn lại thì tự Hoàn thành' },
@@ -33,6 +34,21 @@ const DEFS = {
   // nên đổi có hiệu lực ngay. KHÔNG có khóa cho film-bag: tắt nó thì Thổi/Cắt không ghi kho (D20).
   ext_plastic_recycling: { group: 'Module mở rộng', label: 'Bật module Tái chế nhựa (1 = bật, 0 = tắt)', type: 'int', min: 0, max: 1, def: 1,
                          hint: 'Tắt thì menu Tái chế ẩn và API tái chế trả 404. Dữ liệu tái chế KHÔNG bị xóa — bật lại là thấy đủ.' },
+  // [HR-G3] Tính công — 2026-10-23, CHƯA PHÁT HÀNH (5 dòng dưới)
+  hr_default_shift_code:   { group: 'Chấm công', label: 'Mã ca mặc định (khi không gán ca / không tự nhận được)', type: 'text', max: 20, def: 'CA_NGAY' },
+  hr_workdays:             { group: 'Chấm công', label: 'Ngày làm việc trong tuần (1 = thứ 2 … 7 = Chủ nhật, cách nhau dấu phẩy)', type: 'text', max: 20, def: '1,2,3,4,5,6' },
+  hr_ot_night_from:        { group: 'Chấm công', label: 'Tăng ca tính là "tăng ca đêm" từ (HH:MM)', type: 'text', max: 5, def: '18:00' },
+  hr_ot_min_minutes:       { group: 'Chấm công', label: 'Ở lại ít hơn (phút) thì không tính tăng ca', type: 'int', min: 0, max: 240, def: 30 },
+  hr_ot_block_minutes:     { group: 'Chấm công', label: 'Tăng ca làm tròn xuống theo block (phút)', type: 'int', min: 1, max: 120, def: 30 },
+  // [HR-G2] Kiosk — 2026-10-23, CHƯA PHÁT HÀNH (2 dòng dưới)
+  hr_consent_version:      { group: 'Chấm công', label: 'Phiên bản thông báo chụp ảnh (NĐ 13) — đổi để hỏi lại mọi người', type: 'text', max: 20, def: '2026-10-23' },
+  hr_kiosk_result_seconds: { group: 'Chấm công', label: 'Kiosk: hiện kết quả chấm trong (giây)', type: 'int', min: 2, max: 30, def: 5 },
+  // [HR-G1] Chấm công — 2026-10-22, CHƯA PHÁT HÀNH (5 dòng dưới)
+  hr_scope_by_unit:        { group: 'Chấm công', label: 'Trưởng tổ chỉ xem tổ mình quản lý (0 = tắt, 1 = bật)', type: 'int', min: 0, max: 1, def: 0 },
+  hr_punch_dedupe_min:     { group: 'Chấm công', label: 'Chặn chấm trùng trong (phút)', type: 'int', min: 0, max: 60, def: 2 },
+  hr_photo_retention_days: { group: 'Chấm công', label: 'Tự xóa ảnh chấm công sau (ngày)', type: 'int', min: 30, max: 3650, def: 180 },
+  hr_pin_max_fail:         { group: 'Chấm công', label: 'Khóa PIN sau số lần nhập sai', type: 'int', min: 3, max: 20, def: 5 },
+  hr_pin_lock_min:         { group: 'Chấm công', label: 'Thời gian khóa PIN (phút)', type: 'int', min: 1, max: 1440, def: 15 },
 };
 
 // Đọc toàn bộ cài đặt đã khai báo (trộn giá trị lưu trong DB với mặc định)

@@ -10,6 +10,8 @@ import { receivables as api, paymentReceipts } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
 import { fmtDate, statusClass, toast, todayYmd, inputCls } from "../../ui.js";
 import { ListHeader, DataTable, LoadError, DialogBehavior, confirmClose, SearchSelect, DateInput } from "../../components.jsx";
+import LockedEdit from "../../LockedEdit.jsx";
+import { withEditLock } from "../../useEditLock.js";
 import { LevelBadge, LEVELS, vnd, MoneyInput } from "./debtUi.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
@@ -36,7 +38,7 @@ function Card({ label, value, sub, icon: Icon, tone = "slate", onClick, active }
 
 /* ---- Nhập / sửa NỢ ĐẦU KỲ (chốt sổ công nợ cũ) của 1 khách ----
    Còn nợ đầu kỳ = Tổng nợ − Đã trả → khoản nợ cũ nhất, Phiếu thanh toán trừ vào đây trước. */
-function OpeningDialog({ customers, customerId, opening, onClose, onSaved }) {
+function OpeningDialog({ customers, customerId, opening, onClose, onSaved, bar }) {
   const [f, setF] = useState({
     customer_id: customerId || "", cutoff_date: opening?.cutoff_date?.slice(0, 10) || "2026-09-30",
     total_debt: opening?.total_debt ?? "", paid_before: opening?.paid_before ?? "", note: opening?.note || "",
@@ -50,7 +52,13 @@ function OpeningDialog({ customers, customerId, opening, onClose, onSaved }) {
   const save = async () => {
     if (!f.customer_id) return toast.error("Vui lòng chọn khách hàng");
     setBusy(true);
-    try { const r = await api.saveOpening(f.customer_id, f); toast.success(r.message || "Đã lưu"); onSaved(f.customer_id); }
+    const write = () => api.saveOpening(f.customer_id, f);
+    // Nhập mới: giữ khóa trong lúc lưu, và không đè nợ đầu kỳ người khác vừa nhập cho khách này
+    const writeNew = () => withEditLock(`/receivables/${f.customer_id}/opening`, async () => {
+      if ((await api.detail(f.customer_id)).opening) throw new Error("Khách này đã có nợ đầu kỳ. Hãy mở khách đó trong danh sách rồi sửa.");
+      return write();
+    });
+    try { const r = await (customerId ? write() : writeNew()); toast.success(r.message || "Đã lưu"); onSaved(f.customer_id); }
     catch (e) { toast.error(e.message); } finally { setBusy(false); }
   };
   const remove = async () => {
@@ -69,6 +77,7 @@ function OpeningDialog({ customers, customerId, opening, onClose, onSaved }) {
           <button onClick={(e) => confirmClose(e, onClose)} className="p-1.5 rounded-lg hover:bg-slate-100"><X size={18} /></button>
         </div>
         <div className="space-y-3.5 px-5 py-4 text-sm">
+          {bar}
           <div><label className={lbl}>Khách hàng *</label>
             <SearchSelect value={f.customer_id} onChange={(v) => set("customer_id", v)} disabled={!!customerId}
               options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="-- Chọn khách hàng --" /></div>
@@ -86,7 +95,7 @@ function OpeningDialog({ customers, customerId, opening, onClose, onSaved }) {
         <div className="flex items-center gap-2 border-t border-slate-200 px-5 py-3">
           {opening && <button onClick={remove} disabled={busy} className="btn-ghost text-rose-600"><Trash2 size={15} /> Xóa</button>}
           <button onClick={(e) => confirmClose(e, onClose)} className="btn-ghost ml-auto">Hủy</button>
-          <button onClick={save} disabled={busy} className="btn-primary"><Save size={15} /> Lưu</button>
+          <button onClick={save} disabled={busy || !!bar} className="btn-primary disabled:opacity-60"><Save size={15} /> Lưu</button>
         </div>
       </div>
     </div>
@@ -212,8 +221,10 @@ function DetailDrawer({ customerId, customers, onClose, onChanged }) {
           </div>
         )}
       </div>
-      {editOpening && <OpeningDialog customers={customers} customerId={customerId} opening={op} onClose={() => setEditOpening(false)}
-        onSaved={() => { setEditOpening(false); setD(null); setTryN((n) => n + 1); onChanged?.(); }} />}
+      {editOpening && <LockedEdit base={`/receivables/${customerId}/opening`} title="Nợ đầu kỳ" fetchFresh={() => api.detail(customerId)} onClose={() => setEditOpening(false)}>
+        {(fresh, bar) => <OpeningDialog customers={customers} customerId={customerId} opening={fresh.opening} bar={bar} onClose={() => setEditOpening(false)}
+          onSaved={() => { setEditOpening(false); setD(null); setTryN((n) => n + 1); onChanged?.(); }} />}
+      </LockedEdit>}
     </>
   );
 }

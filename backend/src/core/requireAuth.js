@@ -1,5 +1,6 @@
 // backend/middleware/requireAuth.js — xác thực Bearer token cho mọi request
-const { decodeToken, isSessionActive } = require('../modules/auth/authController');
+const auth = require('../modules/auth/authController');
+const { decodeToken, isSessionActive } = auth;
 const { calculateEffectivePermissions } = require('../modules/auth/roleController');
 const db = require('./db');
 const { runWithUser, userName } = require('./requestContext');
@@ -217,6 +218,11 @@ module.exports.requireAnyPerm = (...pairs) => (req, res, next) => {
   if (pairs.some(([app, action]) => hasAppPerm(req, app, action))) return next();
   res.status(403).json({ message: 'Bạn không có quyền thực hiện thao tác này' });
 };
+
+// Mật khẩu / PIN và phiên riêng (tablet chấm công, máy chung của tổ): module khác lấy qua cửa này, không gọi thẳng module auth.
+for (const k of ['hashPassword', 'verifyPassword', 'loginGuard', 'decodeToken', 'isSessionActive', 'signScoped', 'decodeScoped', 'revokeSession']) {
+  module.exports[k] = auth[k];
+}
 
 /** CHỈ DÙNG TRONG TEST (P2-15): số lần thật sự tính quyền + phiên bản cache hiện tại. */
 module.exports._permCacheStats = () => ({ computed: permComputed, version: permCache.version, roles: permCache.byRole.size });

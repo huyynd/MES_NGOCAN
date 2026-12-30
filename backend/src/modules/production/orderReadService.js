@@ -13,6 +13,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // NN-2: id lệnh không phải UUID → 404 (như /finish), không để Postgres ném lỗi 500
 const notUuid = (res, id) => (UUID_RE.test(String(id || '')) ? false : (res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' }), true));
 const { getRollProductId } = require('./stockPostingService');
+const { stageScope } = require('../../core/lib/stageScope');
+const { orderVisibleSql, applyStageView } = require('./stageView');
 
 const SELECT_JOIN = `
   SELECT po.*,
@@ -92,6 +94,8 @@ exports.list = async (req, res) => {
     if (isDate(date_to))   { where.push(`${ORDER_DATE} <= $${i++}::date`); params.push(date_to); }
     const days = parseInt(recent_days, 10);
     if (days > 0) { where.push(`(po.status NOT IN ('Hoàn thành', 'Đã hủy') OR po.created_at >= now() - make_interval(days => $${i++}))`); params.push(Math.min(days, 3650)); }
+    const { stages } = await stageScope(req); // đội nào chỉ thấy lệnh có việc của đội đó
+    if (stages) { where.push(orderVisibleSql(`$${i++}`)); params.push(stages); }
     const limit = parseInt(req.query.limit, 10), offset = parseInt(req.query.offset, 10);
     const pageSql = limit > 0 ? ` LIMIT ${Math.min(limit, 5000)} OFFSET ${offset > 0 ? offset : 0}` : '';
 
@@ -103,7 +107,7 @@ exports.list = async (req, res) => {
     const orderBy = Object.hasOwn(LIST_SORTS, req.query.sort) ? LIST_SORTS[req.query.sort] : LIST_SORTS.default;   // chỉ nhận khóa có sẵn, không ghép giá trị người gửi
     const sql = `${SELECT_JOIN} WHERE ${where.join(' AND ')} ORDER BY ${orderBy}${pageSql}`;
     const { rows } = await db.query(sql, params);
-    res.json({ data: rows });
+    res.json({ data: await applyStageView(rows, stages) });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy danh sách lệnh sản xuất' }); }
 };
 

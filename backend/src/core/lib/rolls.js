@@ -319,7 +319,10 @@ async function previewRolls(q, takes) {
   return out;
 }
 
+/** Ghi chú của cuộn ghi trên app = tiền tố này + mã việc gốc. */
+const ROLL_NOTE_PREFIX = 'Cuộn ghi trên mobile — việc ';
+
 module.exports = {
-  STAGE_NO, allocRollCode, addRoll, trimRolls, splitUsage, restoreRolls, moveRolls, removeRoll, getRoll, listRolls, rollStatus,
+  STAGE_NO, ROLL_NOTE_PREFIX, allocRollCode, addRoll, trimRolls, splitUsage, restoreRolls, moveRolls, removeRoll, getRoll, listRolls, rollStatus,
   lockLotRoll, rollIntact, recordRollMoves, returnRolls, previewRolls,
 };

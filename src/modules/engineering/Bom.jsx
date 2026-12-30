@@ -2,8 +2,10 @@ import React, { useState, useEffect, useCallback } from "react";
 import { RotateCcw, Plus, Trash2, Pencil, ArrowLeft, Save, FlaskConical, Copy, GitBranch } from "lucide-react";
 import { resource } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
 import {  inputCls, fmt, statusClass , toast } from "../../ui.js";
-import { PageHeader, Section, ListHeader, DataTable, UnitSelect, useSaving } from "../../components.jsx";
+import { PageHeader, Section, ListHeader, DataTable, UnitSelect, useSaving, Select } from "../../components.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
 const bomApi = resource("boms");
@@ -36,7 +38,6 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
   });
   const [lines, setLines] = useState([{ _k: 1, material_id: "", quantity: "", unit: "", ratio_percent: "", note: "" }]);
   const [seq, setSeq] = useState(2);
-  const [editing, setEditing] = useState(!editId); // tạo mới = sửa ngay; mở sẵn = xem
   const [procList, setProcList] = useState([]);
   const isLinked = !!f.process_id; // đã gắn Quy trình → dòng NVL lấy từ quy trình (khóa)
   const [recCode, setRecCode] = useState(""); // mã bản ghi đang mở (cho câu hỏi xóa)
@@ -44,17 +45,19 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
   useEffect(() => { procApi.list({}).then(setProcList).catch((e) => toast.error("Không tải được danh sách quy trình — bấm Làm mới: " + e.message)); }, []);
 
   const loadData = useCallback(() => {
-    if (!editId) return;
-    bomApi.get(editId).then((d) => {
+    if (!editId) return Promise.resolve();
+    return bomApi.get(editId).then((d) => {
       setRecCode(d.bom_code || ""); setF({ product_id: d.product_id, name: d.name, bom_type: d.bom_type,
         output_quantity: d.output_quantity, output_unit: d.output_unit || unitOf(d.product_id), status: d.status, note: d.note || "", process_id: d.process_id || "" });
       setLines((d.lines || []).map((l, i) => ({
         _k: i + 1, material_id: l.material_id, quantity: l.quantity, unit: l.unit || unitOf(l.material_id),
         ratio_percent: l.ratio_percent ?? "", note: l.note || "" })));
       setSeq((d.lines?.length || 0) + 1);
-    }).catch((e) => toast.error("Lỗi tải định mức: " + e.message));
+    }).catch((e) => { toast.error("Lỗi tải định mức: " + e.message); return false; });
   }, [editId]);
   useEffect(() => { loadData(); }, [loadData]);
+  const mode = useEditMode(editId && `/boms/${editId}`, loadData); // tạo mới = sửa ngay; mở sẵn = xem, bấm Sửa mới giữ khóa
+  const { editing } = mode;
 
   // Sao chép từ định mức nguồn → bản mới
   useEffect(() => {
@@ -89,7 +92,7 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
       if (editId) {
         await bomApi.update(editId, payload);
         toast.success("Đã lưu thành công");
-        setEditing(false); loadData(); // ở lại màn chi tiết
+        mode.stop(); // ở lại màn chi tiết
       } else {
         const created = await bomApi.create(payload);
         toast.success("Đã lưu thành công"); onSaved(created?.id); // tạo mới → ở lại màn chi tiết của bản ghi vừa tạo
@@ -106,12 +109,14 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
     <div className="space-y-5">
       <PageHeader title={!editId ? (copyId ? "Tạo định mức (sao chép)" : "Tạo định mức / công thức") : editing ? "Sửa định mức / công thức" : "Chi tiết định mức / công thức"} onBack={onBack}
         actions={editId && !editing ? (<>
-          {can("bom", "edit") && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
+          {can("bom", "edit") && <EditButton mode={mode} />}
           {can("bom", "delete") && <button onClick={del} className="btn-ghost" style={{ color: "#e11d48" }}><Trash2 size={16} /> Xóa</button>}
         </>) : (<>
-          {editId && <button onClick={() => { setEditing(false); loadData(); }} className="btn-ghost">Hủy</button>}
-          <button onClick={() => guard(save)} disabled={saving} className="btn-primary"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu định mức"}</button>
+          {editId && <button onClick={mode.stop} disabled={saving} className="btn-ghost">Hủy</button>}
+          <button onClick={() => guard(save)} disabled={saving || !mode.canSave} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu định mức"}</button>
         </>)} />
+
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
 
       {isLinked && (
         <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-sm text-blue-800 flex items-center gap-2">
@@ -125,16 +130,16 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
       <Section title="Thông tin chung">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
           {!fhid("product_id") && <Field label="Sản phẩm đầu ra" required>
-            <select className={inputCls} disabled={fdis("product_id")} value={f.product_id}
+            <Select className={inputCls} disabled={fdis("product_id")} value={f.product_id}
               onChange={(e) => { const id = e.target.value; const p = lookups.products.find((pp) => pp.id === id); setF((s) => ({ ...s, product_id: id, output_unit: p?.unit || s.output_unit })); }}>
               <option value="">-- Chọn TP / BTP --</option>
               {outputs.map((p) => <option key={p.id} value={p.id}>{p.product_code} · {p.product_name}</option>)}
-            </select>
+            </Select>
           </Field>}
           {!fhid("bom_type") && <Field label="Loại định mức" required>
-            <select className={inputCls} disabled={fdis("bom_type")} value={f.bom_type} onChange={(e) => set("bom_type", e.target.value)}>
+            <Select className={inputCls} disabled={fdis("bom_type")} value={f.bom_type} onChange={(e) => set("bom_type", e.target.value)}>
               {BOM_TYPES.map((t) => <option key={t}>{t}</option>)}
-            </select>
+            </Select>
           </Field>}
           {!fhid("name") && <Field label="Tên định mức" required>
             <input className={inputCls} disabled={fdis("name")} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="vd: Công thức pha màu Trắng sữa" />
@@ -144,16 +149,16 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
             <Field label="Đơn vị"><UnitSelect value={f.output_unit} onChange={(v) => set("output_unit", v)} /></Field>
           </div>
           <Field label="Trạng thái">
-            <select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}>
+            <Select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}>
               <option>Hoạt động</option><option>Không hoạt động</option>
-            </select>
+            </Select>
           </Field>
           <Field label="Ghi chú"><input className={inputCls} value={f.note} onChange={(e) => set("note", e.target.value)} /></Field>
           <Field label={<span className="inline-flex items-center gap-1.5"><GitBranch size={14} className="text-blue-500" /> Gắn Quy trình CN</span>}>
-            <select className={inputCls} value={f.process_id} onChange={(e) => set("process_id", e.target.value)}>
+            <Select className={inputCls} value={f.process_id} onChange={(e) => set("process_id", e.target.value)}>
               <option value="">-- Không gắn (nhập tay) --</option>
               {procList.map((p) => <option key={p.id} value={p.id}>{p.process_code} · {p.name}</option>)}
-            </select>
+            </Select>
           </Field>
         </div>
       </Section>
@@ -178,10 +183,10 @@ function BomForm({ lookups, editId, copyId, onBack, onSaved }) {
             {lines.map((l) => (
               <tr key={l._k}>
                 <td className="py-1.5 pr-2">
-                  <select className={inputCls} value={l.material_id} onChange={(e) => upLine(l._k, "material_id", e.target.value)}>
+                  <Select className={inputCls} value={l.material_id} onChange={(e) => upLine(l._k, "material_id", e.target.value)}>
                     <option value="">-- Chọn NVL/BTP --</option>
                     {materials.map((m) => <option key={m.id} value={m.id}>{m.product_code} · {m.product_name}</option>)}
-                  </select>
+                  </Select>
                 </td>
                 <td className="py-1.5 pr-2"><input type="number" min="0" className={inputCls} value={l.quantity} onChange={(e) => upLine(l._k, "quantity", e.target.value)} /></td>
                 <td className="py-1.5 pr-2"><UnitSelect value={l.unit} onChange={(v) => upLine(l._k, "unit", v)} /></td>

@@ -53,7 +53,8 @@ exports.all = async (_req, res) => {
                 JOIN warehouses w ON w.id = l.warehouse_id 
                 LEFT JOIN zones z ON z.id = l.zone_id
                 WHERE l.is_deleted = FALSE ORDER BY w.name, z.name, l.name`),
-      db.query(`SELECT id, employee_code, name, factory, position, skill_level FROM employees WHERE is_deleted = FALSE ORDER BY factory, name`),
+      db.query(`SELECT e.id, e.employee_code, e.name, e.factory, e.position, e.skill_level, e.status, u.stage
+                FROM employees e LEFT JOIN org_units u ON u.id = e.org_unit_id WHERE e.is_deleted = FALSE ORDER BY e.factory, e.name`),
       db.query(`SELECT id, name FROM shifts WHERE is_deleted = FALSE ORDER BY shift_code`),
     ]);
     // Giá trị thuộc tính cốt lõi đã dùng (gợi ý nhập nhanh)

@@ -4,6 +4,8 @@
 const db = require('../../core/db');
 // S1-21: chốt chặn phạm vi dữ liệu cho các đường đọc theo một lệnh — MỘT định nghĩa (luật 10).
 const { denyOutOfScope, poScopeCond } = require('../../core/lib/scopeGuard');
+const { stageScope, assertStage } = require('../../core/lib/stageScope');
+const { gateErrorResponse } = require('../../core/lib/gateError');
 
 exports.machineAvailability = async (_req, res) => {
   try {
@@ -87,14 +89,19 @@ exports.reschedule = async (req, res) => {
     const hdr = (await client.query(`SELECT planned_date, status FROM production_orders WHERE id=$1 AND is_deleted=FALSE`, [id])).rows[0];
     if (!hdr) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy lệnh' }); }
     if (CLOSED_PO.includes(hdr.status)) { await client.query('ROLLBACK'); return res.status(400).json({ message: `Lệnh đang "${hdr.status}" — không dời lịch được.` }); }
-    const tasks = (await client.query(`SELECT id, planned_date, planned_end_date FROM production_tasks WHERE production_order_id=$1`, [id])).rows;
+    const all = (await client.query(`SELECT id, stage, planned_date, planned_end_date FROM production_tasks WHERE production_order_id=$1`, [id])).rows;
+    // Tổ trưởng chỉ dời việc của đội mình; ngày của lệnh chỉ đổi khi đội khác chưa xếp ngày
+    const { stages } = await stageScope(req);
+    const tasks = stages ? all.filter((t) => stages.includes(t.stage)) : all;
+    if (all.length && !tasks.length) await assertStage(req, all[0].stage);
+    const keepHdr = all.some((t) => t.planned_date && !tasks.includes(t));
     let oldStart = null;
     tasks.forEach((t) => { if (t.planned_date && (!oldStart || t.planned_date < oldStart)) oldStart = t.planned_date; });
     if (!oldStart) oldStart = hdr.planned_date;
 
     if (!date) {
-      await client.query(`UPDATE production_orders SET planned_date = NULL WHERE id=$1`, [id]);
-      await client.query(`UPDATE production_tasks SET planned_date = NULL, planned_end_date = NULL WHERE production_order_id=$1`, [id]);
+      if (!keepHdr) await client.query(`UPDATE production_orders SET planned_date = NULL WHERE id=$1`, [id]);
+      await client.query(`UPDATE production_tasks SET planned_date = NULL, planned_end_date = NULL WHERE production_order_id=$1 AND id = ANY($2::uuid[])`, [id, tasks.map((t) => t.id)]);
     } else {
       const dayMs = 86400000;
       const toDate = (s) => new Date(String(s).slice(0, 10) + 'T00:00:00');
@@ -102,8 +109,8 @@ exports.reschedule = async (req, res) => {
       const delta = oldStart ? Math.round((toDate(date) - toDate(oldStart)) / dayMs) : 0;
       const shift = (val) => (val ? ymd(new Date(toDate(val).getTime() + delta * dayMs)) : null);
       await client.query(
-        `UPDATE production_orders SET planned_date=$1, status = CASE WHEN status='Chờ duyệt' THEN 'Đã lên kế hoạch' ELSE status END WHERE id=$2`,
-        [date, id]);
+        `UPDATE production_orders SET planned_date = CASE WHEN $3::boolean THEN planned_date ELSE $1::date END, status = CASE WHEN status='Chờ duyệt' THEN 'Đã lên kế hoạch' ELSE status END WHERE id=$2`,
+        [date, id, keepHdr]);
       for (const t of tasks) {
         const np = t.planned_date ? shift(t.planned_date) : date;
         const ne = t.planned_end_date ? shift(t.planned_end_date) : null;
@@ -112,7 +119,7 @@ exports.reschedule = async (req, res) => {
     }
     await client.query('COMMIT');
     res.json({ message: 'Đã xếp lịch' });
-  } catch (err) { await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: 'Lỗi khi xếp lịch' }); }
+  } catch (err) { await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: 'Lỗi khi xếp lịch' }); }
   finally { client.release(); }
 };
 
@@ -123,7 +130,9 @@ exports.gantt = async (req, res) => {
     const where = ['t.planned_date IS NOT NULL'];
     const params = []; let i = 1;
     if (to) { where.push(`t.planned_date <= $${i++}`); params.push(to); }
-    if (from) { where.push(`COALESCE(t.planned_end_date, t.planned_date) >= ${i++}`); params.push(from); }
+    if (from) { where.push(`COALESCE(t.planned_end_date, t.planned_date) >= $${i++}`); params.push(from); }
+    const { stages } = await stageScope(req);
+    if (stages) { where.push(`t.stage = ANY($${i++})`); params.push(stages); }
     // S1-21: lọc phạm vi NGAY TRONG truy vấn (danh sách, không có :id nào để kiểm). Gọi SAU khi
     // mọi tham số bộ lọc đã push để $n không lệch.
     const ganttScope = poScopeCond(req, params);

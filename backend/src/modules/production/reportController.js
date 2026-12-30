@@ -3,9 +3,12 @@ const { upUnit } = require('../../core/lib/units');
 const { FINAL_STAGE_OF_TASK } = require('../../core/lib/finalStage');
 const { scrapByDay } = require('../../core/lib/scrapSummary');
 const { periodOutput, summarize } = require('../../core/lib/periodOutput');
+const { isYmd, directorPeriod } = require('../../core/lib/reportPeriod');
 const { getDataScope } = require('../../core/dataScope');
 const { SELECT_JOIN } = require('./productionController');
 const { hasAppPerm } = require('../../core/requireAuth');
+const { stageScope } = require('../../core/lib/stageScope');
+const { orderVisibleSql, stageDateSql, doneByStageSql, machineOfStageSql } = require('./stageView');
 
 // A5: nguồn tồn kho cho báo cáo — bỏ tồn của SP / kho / vị trí đã xóa (cùng điều kiện màn Tồn kho)
 // G3: kỳ báo cáo — nhận cả fromDate/toDate lẫn from/to (các màn cũ dùng khác nhau), không đổi tham số cũ
@@ -29,12 +32,17 @@ const DONE_BY_ORDER = `
 
 exports.kpi = async (req, res) => {
   try {
+    // Người thuộc đội: lệnh / máy / sản lượng / phế của đội mình; tồn kho là của cả nhà máy (không thuộc công đoạn nào)
+    const { stages } = await stageScope(req);
+    const P = stages ? [stages] : [];
+    const mine = stages ? `AND ${orderVisibleSql('$1')}` : '';
+    const myTask = stages ? 'AND pt.stage = ANY($1::text[])' : '';
     const kpi = await db.query(`
       SELECT
-        (SELECT COUNT(*)::int FROM production_orders WHERE is_deleted = FALSE) AS total_production_orders,
-        (SELECT COUNT(*)::int FROM production_orders WHERE is_deleted = FALSE AND status = 'Đang sản xuất') AS active_production_orders,
-        (SELECT COUNT(*)::int FROM machines WHERE is_deleted = FALSE AND status = 'Hoạt động') AS active_machines
-    `);
+        (SELECT COUNT(*)::int FROM production_orders po WHERE is_deleted = FALSE ${mine}) AS total_production_orders,
+        (SELECT COUNT(*)::int FROM production_orders po WHERE is_deleted = FALSE AND status = 'Đang sản xuất' ${mine}) AS active_production_orders,
+        (SELECT COUNT(*)::int FROM machines m WHERE is_deleted = FALSE AND status = 'Hoạt động' ${stages ? `AND ${machineOfStageSql('$1')}` : ''}) AS active_machines
+    `, P);
     // F3: tổng tồn TÁCH THEO ĐƠN VỊ (không cộng lẫn cái + kg). A5: bỏ tồn của SP / kho / vị trí đã xóa.
     const byUnit = await db.query(`
       SELECT UPPER(TRIM(COALESCE(NULLIF(s.unit, ''), p.unit, ''))) AS unit_key,
@@ -50,15 +58,15 @@ exports.kpi = async (req, res) => {
              COALESCE(SUM(pt.quantity), 0) AS plan_qty,
              COALESCE(SUM(pt.actual_qty), 0) AS actual_qty
       FROM dates d
-      LEFT JOIN production_tasks pt ON pt.planned_date = d.d
+      LEFT JOIN production_tasks pt ON pt.planned_date = d.d ${myTask}
       GROUP BY d.d
       ORDER BY d.d
-    `);
-    const statusQuery = await db.query(`SELECT status AS name, COUNT(*)::int AS value FROM production_orders WHERE is_deleted = FALSE GROUP BY status`);
+    `, P);
+    const statusQuery = await db.query(`SELECT status AS name, COUNT(*)::int AS value FROM production_orders po WHERE is_deleted = FALSE ${mine} GROUP BY status`, P);
     const productQuery = await db.query(`
       SELECT p.product_name AS name, SUM(po.quantity) AS plan_qty
-      FROM production_orders po JOIN products p ON p.id = po.product_id WHERE po.is_deleted = FALSE GROUP BY p.product_name ORDER BY plan_qty DESC LIMIT 5
-    `);
+      FROM production_orders po JOIN products p ON p.id = po.product_id WHERE po.is_deleted = FALSE ${mine} GROUP BY p.product_name ORDER BY plan_qty DESC LIMIT 5
+    `, P);
     // Biểu đồ tồn theo loại SP — tách theo đơn vị để cột không cộng lẫn cái + kg
     const inventoryQuery = await db.query(`
       SELECT p.product_types->>0 AS type, MIN(COALESCE(NULLIF(s.unit, ''), p.unit, '')) AS unit, SUM(s.quantity)::numeric AS value
@@ -88,9 +96,10 @@ exports.kpi = async (req, res) => {
       LEFT JOIN stock_per_wh spw ON pl.product_id = spw.product_id AND pl.warehouse_id = spw.warehouse_id
       WHERE COALESCE(spw.qty, 0) < pl.min_quantity
     `);
-    const qualityQuery = await db.query(`SELECT COALESCE(SUM(actual_qty),0) AS passed, COALESCE(SUM(scrap_qty),0) AS failed FROM production_tasks WHERE actual_qty > 0 OR scrap_qty > 0`);
+    const qualityQuery = await db.query(`SELECT COALESCE(SUM(actual_qty),0) AS passed, COALESCE(SUM(scrap_qty),0) AS failed FROM production_tasks pt WHERE (actual_qty > 0 OR scrap_qty > 0) ${myTask}`, P);
 
     res.json({
+      stages,
       kpi: kpi.rows[0],
       charts: {
         trend: trendQuery.rows,
@@ -115,6 +124,10 @@ exports.detailed = async (req, res) => {
     // Build filter conditions
     const params = [];
     const conditions = ['po.is_deleted = FALSE'];
+    const { stages } = await stageScope(req); // người thuộc đội: $1 = công đoạn của đội
+    if (stages) { params.push(stages); conditions.push(orderVisibleSql('$1')); }
+    const DONE = stages ? doneByStageSql('$1') : DONE_BY_ORDER;
+    const PLAN_DATE = stages ? stageDateSql('$1') : 'po.planned_date';
 
     if (fromDate && toDate) {
       params.push(fromDate, toDate);
@@ -145,7 +158,7 @@ exports.detailed = async (req, res) => {
         COUNT(*) FILTER (WHERE po.due_date < CURRENT_DATE AND po.status NOT IN ('Hoàn thành', 'Đã hủy'))::int AS overdue
       FROM production_orders po
       LEFT JOIN (
-        ${DONE_BY_ORDER}
+        ${DONE}
       ) pt ON pt.production_order_id = po.id
       WHERE ${whereClause}
     `, params);
@@ -158,7 +171,7 @@ exports.detailed = async (req, res) => {
       FROM production_orders po
       LEFT JOIN products p ON p.id = po.product_id
       LEFT JOIN (
-        ${DONE_BY_ORDER}
+        ${DONE}
       ) pt ON pt.production_order_id = po.id
       WHERE ${whereClause}
       GROUP BY UPPER(TRIM(COALESCE(NULLIF(po.unit, ''), p.unit, '')))
@@ -175,7 +188,7 @@ exports.detailed = async (req, res) => {
              COUNT(*)::int AS cnt
       FROM production_orders po
       LEFT JOIN (
-        ${DONE_BY_ORDER}
+        ${DONE}
       ) pt ON pt.production_order_id = po.id
       WHERE ${whereClause}
       GROUP BY po.status
@@ -183,16 +196,16 @@ exports.detailed = async (req, res) => {
 
     // Chart 2: Plan vs Done over time (line chart, group by planned_date)
     const trendQuery = await db.query(`
-      SELECT to_char(po.planned_date, 'DD/MM') AS date,
+      SELECT to_char(${PLAN_DATE}, 'DD/MM') AS date,
              COALESCE(SUM(po.quantity), 0) AS plan_qty,
              COALESCE(SUM(COALESCE(pt.done_qty, 0)), 0) AS done_qty
       FROM production_orders po
       LEFT JOIN (
-        ${DONE_BY_ORDER}
+        ${DONE}
       ) pt ON pt.production_order_id = po.id
       WHERE ${whereClause}
-      GROUP BY po.planned_date
-      ORDER BY po.planned_date
+      GROUP BY ${stages ? '1' : 'po.planned_date'}
+      ORDER BY ${stages ? `MIN(${PLAN_DATE})` : 'po.planned_date'}
     `, params);
 
     // Chart 3: Status distribution (donut)
@@ -206,14 +219,14 @@ exports.detailed = async (req, res) => {
     // Main list
     const detailedQuery = await db.query(`
       SELECT po.id, po.order_code, po.quantity, po.unit, po.status,
-             po.planned_date, po.due_date, po.note,
+             ${PLAN_DATE} AS planned_date, po.due_date, po.note,
              p.product_name, c.name AS customer_name,
              COALESCE(pt.done_qty, 0) AS actual_qty
       FROM production_orders po
       JOIN products p ON p.id = po.product_id
       LEFT JOIN customers c ON c.id = po.customer_id
       LEFT JOIN (
-        ${DONE_BY_ORDER}
+        ${DONE}
       ) pt ON pt.production_order_id = po.id
       WHERE ${whereClause}
       ORDER BY po.created_at DESC
@@ -229,10 +242,10 @@ exports.detailed = async (req, res) => {
 
     // Order codes list for filter dropdown
     const orderCodesQuery = await db.query(`
-      SELECT order_code, product_id, status FROM production_orders
-      WHERE is_deleted = FALSE
+      SELECT order_code, product_id, status FROM production_orders po
+      WHERE is_deleted = FALSE ${stages ? `AND ${orderVisibleSql('$1')}` : ''}
       ORDER BY order_code DESC
-    `);
+    `, stages ? [stages] : []);
 
     res.json({
       summary: summaryQuery.rows[0],
@@ -253,13 +266,17 @@ exports.detailed = async (req, res) => {
 
 exports.machines = async (req, res) => {
   try {
+    // Người thuộc đội: chỉ máy của công đoạn mình
+    const { stages } = await stageScope(req);
+    const P = stages ? [stages] : [];
+    const mine = stages ? `AND ${machineOfStageSql('$1')}` : '';
     // Thống kê trạng thái máy
     const statusQuery = await db.query(`
       SELECT status, COUNT(*)::int AS count
-      FROM machines
-      WHERE is_deleted = FALSE
+      FROM machines m
+      WHERE is_deleted = FALSE ${mine}
       GROUP BY status
-    `);
+    `, P);
 
     // Dữ liệu máy — chỉ dùng các cột thực sự tồn tại trong schema
     const machinesQuery = await db.query(`
@@ -270,10 +287,10 @@ exports.machines = async (req, res) => {
              COALESCE(SUM(t.actual_qty) FILTER (WHERE t.status = 'Hoàn thành'), 0) AS total_actual_qty
       FROM machines m
       LEFT JOIN production_tasks t ON t.machine_id = m.id
-      WHERE m.is_deleted = FALSE
+      WHERE m.is_deleted = FALSE ${mine}
       GROUP BY m.id, m.machine_code, m.name, m.factory, m.machine_type, m.status, m.capacity_per_hour
       ORDER BY m.machine_code
-    `);
+    `, P);
     
     // Dự đoán sản lượng trong 7 ngày tới dựa trên capacity
     const predictionQuery = await db.query(`
@@ -283,10 +300,10 @@ exports.machines = async (req, res) => {
        SELECT d.date, COALESCE(SUM(m.capacity_per_hour * 8), 0) AS predicted_output
        FROM next_7_days d
        CROSS JOIN machines m
-       WHERE m.is_deleted = FALSE AND m.status = 'Hoạt động'
+       WHERE m.is_deleted = FALSE AND m.status = 'Hoạt động' ${mine}
        GROUP BY d.date
        ORDER BY d.date
-    `);
+    `, P);
 
     res.json({
       status_distribution: statusQuery.rows,
@@ -302,7 +319,9 @@ exports.machines = async (req, res) => {
 // GET /reports/employees — tổng hợp hiệu suất từng nhân viên
 // Hiệu suất từng nhân viên — NGUỒN DUY NHẤT cho màn Hiệu suất nhân viên và tab Nhân sự của Báo cáo giám đốc
 // (sản lượng, phế theo Quản lý phế, giờ công 8h/ngày có làm). Đổi logic ở đây thì cả 2 màn cùng đổi.
-async function employeeRows({ fromDate, toDate, stage, shift, team, orderCode } = {}) {
+// scope.stages: chỉ người của đội + ai từng làm công đoạn đó (tính đúng phần làm ở công đoạn đó);
+// scope.self: công nhân xem chính mình thì đủ mọi công đoạn đã làm.
+async function employeeRows({ fromDate, toDate, stage, shift, team, orderCode } = {}, { stages = null, self = '' } = {}) {
     const params = []; let i = 1;
     
     const taskWhere = [];
@@ -326,6 +345,14 @@ async function employeeRows({ fromDate, toDate, stage, shift, team, orderCode } 
     if (shift)     { taskWhere.push(`shift = $${i++}`); params.push(shift); }
     if (orderCode) { taskWhere.push(`order_code ILIKE $${i++}`); params.push(`%${orderCode}%`); }
     
+    let stageEmp = '';
+    if (stages) {
+      taskWhere.push(`(stage = ANY($${i}::text[]) OR final_worker = $${i + 1})`);
+      stageEmp = `WHERE e.name = $${i + 1} OR t.id IS NOT NULL OR EXISTS (
+        SELECT 1 FROM employees me JOIN org_units mu ON mu.id = me.org_unit_id WHERE me.id = e.id AND mu.stage = ANY($${i}::text[]))`;
+      params.push(stages, self || ''); i += 2;
+    }
+
     // Bỏ comment block này nếu muốn giới hạn nhân viên chỉ xem được hiệu suất của chính mình
     // Tuy nhiên, đối với màn hình Leaderboard (Top 5), thường cho phép xem hiệu suất của tất cả mọi người.
     /*
@@ -403,6 +430,7 @@ async function employeeRows({ fromDate, toDate, stage, shift, team, orderCode } 
         WHERE ${empWhere.join(' AND ')}
       )
       SELECT
+        e.id                                                                          AS employee_id, -- lọc theo tổ (tablet tổ trưởng)
         e.name                                                                        AS worker,
         e.factory                                                                     AS team,
         COUNT(t.id)::int                                                              AS tasks_count,
@@ -425,6 +453,7 @@ async function employeeRows({ fromDate, toDate, stage, shift, team, orderCode } 
       FROM dedup_employees e
       LEFT JOIN filtered_tasks t ON (t.final_worker_id = e.id OR (t.final_worker_id IS NULL AND t.final_worker = e.name))
       LEFT JOIN worker_scrap ws ON ws.emp_id = e.id
+      ${stageEmp}
       GROUP BY e.id, e.name, e.factory
       ORDER BY actual_qty DESC, planned_qty DESC, e.name
     `, params);
@@ -452,7 +481,8 @@ const denyEmployeeReport = (req, res) => {
 exports.employees = async (req, res) => {
   if (denyEmployeeReport(req, res)) return;
   try {
-    let rows = await employeeRows({ ...req.query, ...periodOf(req.query) });
+    let rows = await employeeRows({ ...req.query, ...periodOf(req.query) },
+      { stages: (await stageScope(req)).stages, self: req.user?.linked_worker });
     // Tài khoản gắn với 1 công nhân (linked_worker) mà không được cấp xem "Hiệu suất nhân viên" / "Báo cáo giám đốc"
     // → chỉ thấy số của chính mình (giống /reports/employees/:worker/tasks). Tài khoản văn phòng (không gắn) giữ nguyên.
     const u = req.user;
@@ -476,12 +506,20 @@ exports.employeeTasks = async (req, res) => {
       return res.status(403).json({ message: 'Bạn không có quyền xem báo cáo của nhân viên khác' });
     }
     
+    // Tổ trưởng: chỉ xem người của đội / người từng làm công đoạn của đội. Công nhân xem chính mình: đủ mọi công đoạn.
+    const stages = req.user?.linked_worker === worker ? null : (await stageScope(req)).stages;
+    if (stages && !(await db.query(
+      `SELECT 1 FROM employees e JOIN org_units u ON u.id = e.org_unit_id WHERE e.name = $1 AND e.is_deleted = FALSE AND u.stage = ANY($2::text[])
+       UNION ALL SELECT 1 FROM production_tasks t WHERE t.assigned_worker = $1 AND t.stage = ANY($2::text[]) LIMIT 1`, [worker, stages])).rows.length) {
+      return res.status(403).json({ message: 'Nhân viên này không thuộc công đoạn của bạn' });
+    }
     const { stage, shift, team } = req.query;
     const { fromDate, toDate } = periodOf(req.query);
     const params = [worker]; let i = 2;
     // Match task-level OR order-level assigned_worker
     // Dùng updated_at ưu tiên: để tìm task được hoàn thành trong kỳ dù planned_date có thể lệch
     const where = [`final_worker = $1`];
+    if (stages) { where.push(`stage = ANY($${i++}::text[])`); params.push(stages); }
     if (fromDate) { where.push(`COALESCE(updated_at::date, planned_date, po_planned_date, po_created_at::date) >= $${i++}`); params.push(fromDate); }
     if (toDate)   { where.push(`COALESCE(updated_at::date, planned_date, po_planned_date, po_created_at::date) <= $${i++}`); params.push(toDate); }
     if (stage)    { where.push(`stage = $${i++}`); params.push(stage); }
@@ -588,16 +626,11 @@ exports.employeeTasks = async (req, res) => {
 const { canViewAmounts, moneyNoteFilter } = require('../../core/lib/money');
 const { receivableTotals } = require('../../core/lib/receivables');
 
-// GET /reports/director?period=week|month \u2014 B\u00e1o c\u00e1o t\u1ed5ng h\u1ee3p cho gi\u00e1m \u0111\u1ed1c (3 kh\u1ed1i)
+// GET /reports/director?period=week|month | ?from=&to= \u2014 B\u00e1o c\u00e1o t\u1ed5ng h\u1ee3p cho gi\u00e1m \u0111\u1ed1c (3 kh\u1ed1i)
 exports.director = async (req, res) => {
   try {
-    const period = req.query.period === 'week' ? 'week' : 'month';
-    const now = new Date();
-    let from;
-    if (period === 'week') { const d = new Date(now); const dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow); from = d; }
-    else { from = new Date(now.getFullYear(), now.getMonth(), 1); }
-    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const f = ymd(from), t = ymd(now);
+    const { period, from: f, to: t, error } = directorPeriod(req.query);
+    if (error) return res.status(400).json({ message: error });
     const showAmt = canViewAmounts(req);
     // Công nợ: CÙNG hàm tổng với Dashboard / Báo cáo công nợ (core/lib/receivables.js → receivableTotals):
     // ngưỡng quá hạn = app_settings.debt_bad_days; đã thu = Σ phiếu thanh toán (+ lần thu cũ), gồm cả tiền trả trước.
@@ -895,11 +928,6 @@ exports.director = async (req, res) => {
 // Báo cáo sản lượng (/production/output) — kế hoạch chuyển kỳ, CÙNG hàm periodOutput với Báo cáo giám đốc (chốt 2026-11-13).
 // Lọc sản phẩm / đội / trạng thái ở máy chủ rồi tổng hợp bằng summarize() → web không tự cộng.
 // Phạm vi dữ liệu (nhà máy) áp ngay trong periodOutput. Báo cáo giám đốc xem toàn xưởng (không áp phạm vi).
-const isYmd = (v) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))) return false;
-  const d = new Date(`${v}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v; // loại 2026-02-30, 2026-13-40
-};
 exports.output = async (req, res) => {
   try {
     const { from, to, product = '', team = '', status = '' } = req.query;

@@ -111,25 +111,27 @@ test('loại nghỉ mặc định có phép năm 12 ngày; ngày lễ thêm/xóa
   assert.equal((await api(srv.base, cfgUser.token, 'DELETE', `/api/hr/holidays/${h.body.id}`)).status, 200);
 });
 
-// ── PIN nhân viên ──────────────────────────────────────────────────────
-test('đặt lại PIN: trả PIN 6 số MỘT lần, DB chỉ lưu hash, mở khóa lượt sai, audit không chứa PIN', async () => {
+// ── PIN nhân viên (admin tự nhập mã 6 số) ──────────────────────────────
+const PIN = ['24', '68', '13'].join('');
+test('đặt PIN: chỉ admin, không trả lại PIN, DB chỉ lưu hash, mở khóa lượt sai, audit không chứa PIN', async () => {
   const emp = await makeEmployee({ orgUnitId: await makeUnit({ kind: 'XUONG' }) });
   await db.query(`UPDATE employees SET pin_failed_count = 4, pin_locked_until = now() + interval '1 hour' WHERE id = $1`, [emp]);
-  const r = await api(srv.base, cfgUser.token, 'POST', `/api/hr/employees/${emp}/pin`);
+  assert.equal((await api(srv.base, cfgUser.token, 'POST', `/api/hr/employees/${emp}/pin`, { pin: '123456' })).status, 400, 'mã quá dễ đoán');
+  const r = await api(srv.base, cfgUser.token, 'POST', `/api/hr/employees/${emp}/pin`, { pin: PIN });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.match(r.body.pin, /^\d{6}$/);
+  assert.ok(!JSON.stringify(r.body).includes(PIN));
   const { rows: [e] } = await db.query('SELECT pin_hash, pin_failed_count, pin_locked_until FROM employees WHERE id = $1', [emp]);
-  assert.ok(e.pin_hash && !e.pin_hash.includes(r.body.pin));
+  assert.ok(e.pin_hash && !e.pin_hash.includes(PIN));
   assert.equal(e.pin_failed_count, 0);
   assert.equal(e.pin_locked_until, null);
   const { rows: logs } = await db.query(`SELECT before, after FROM hr_audit_logs WHERE entity = 'employee' AND entity_id = $1`, [emp]);
   assert.equal(logs.length, 1);
-  assert.ok(!JSON.stringify(logs).includes(r.body.pin));
+  assert.ok(!JSON.stringify(logs).includes(PIN));
 });
 
 test('danh sách nhân viên HR: có has_pin, không có pin_hash', async () => {
   const emp = await makeEmployee({ orgUnitId: await makeUnit({ kind: 'XUONG' }) });
-  await api(srv.base, cfgUser.token, 'POST', `/api/hr/employees/${emp}/pin`);
+  await api(srv.base, cfgUser.token, 'POST', `/api/hr/employees/${emp}/pin`, { pin: PIN });
   const r = await api(srv.base, cfgUser.token, 'GET', '/api/hr/employees');
   assert.equal(r.status, 200);
   const row = r.body.find((e) => e.id === emp);
@@ -138,7 +140,7 @@ test('danh sách nhân viên HR: có has_pin, không có pin_hash', async () => 
 });
 
 // ── Phạm vi theo đơn vị (bật hr_scope_by_unit) ─────────────────────────
-test('bật lọc theo tổ: trưởng xưởng Thổi KHÔNG xem/đặt PIN được nhân viên xưởng Cắt (404)', async () => {
+test('bật lọc theo tổ: trưởng xưởng Thổi KHÔNG xem được nhân viên xưởng Cắt, không mở khóa PIN được (404), không đặt PIN (403)', async () => {
   const thoi = await makeUnit({ kind: 'XUONG', name: 'Thổi test' });
   const cat = await makeUnit({ kind: 'XUONG', name: 'Cắt test' });
   const empThoi = await makeEmployee({ orgUnitId: await makeUnit({ parentId: thoi }) });
@@ -152,8 +154,9 @@ test('bật lọc theo tổ: trưởng xưởng Thổi KHÔNG xem/đặt PIN đ�
     const ids = list.body.map((e) => e.id);
     assert.ok(ids.includes(empThoi));
     assert.ok(!ids.includes(empCat));
-    assert.equal((await api(srv.base, leader.token, 'POST', `/api/hr/employees/${empCat}/pin`)).status, 404);
-    assert.equal((await api(srv.base, leader.token, 'POST', `/api/hr/employees/${empThoi}/pin`)).status, 200);
+    assert.equal((await api(srv.base, leader.token, 'POST', `/api/hr/employees/${empCat}/pin/unlock`)).status, 404);
+    assert.equal((await api(srv.base, leader.token, 'POST', `/api/hr/employees/${empThoi}/pin/unlock`)).status, 200);
+    assert.equal((await api(srv.base, leader.token, 'POST', `/api/hr/employees/${empThoi}/pin`, { pin: PIN })).status, 403);
   } finally {
     await db.query(`UPDATE app_settings SET value = '0' WHERE key = 'hr_scope_by_unit'`);
   }
@@ -182,17 +185,16 @@ test('#1 #2 chỉ admin / hr_all_units được sửa cây đơn vị và gán q
   assert.equal((await api(srv.base, leader.token, 'POST', '/api/hr/org-units', { code: `Z${uid()}`, name: 'Z', kind: 'XUONG' })).status, 403);
 });
 
-test('#3 chuyển nhân viên: tổ đích ngoài phạm vi → 400; tổ ngừng hoạt động → 400', async () => {
+test('#3 chuyển nhân viên: tổ trưởng → 403; tổ ngừng hoạt động → 400', async () => {
   const thoi = await makeUnit({ kind: 'XUONG' }); const cat = await makeUnit({ kind: 'XUONG' });
   const t1 = await makeUnit({ parentId: thoi }); const t2 = await makeUnit({ parentId: thoi });
   const emp = await makeEmployee({ orgUnitId: t1 });
   const leader = await makeUser({ permissions: { hr_config: { view: ALLOW, edit: ALLOW } } });
   await db.query('INSERT INTO org_unit_managers (user_id, org_unit_id) VALUES ($1, $2)', [leader.id, thoi]);
-  await setScope(true);
-  try {
-    assert.equal((await api(srv.base, leader.token, 'PUT', `/api/hr/employees/${emp}/org-unit`, { org_unit_id: cat })).status, 400);
-    assert.equal((await api(srv.base, leader.token, 'PUT', `/api/hr/employees/${emp}/org-unit`, { org_unit_id: t2 })).status, 200);
-  } finally { await setScope(false); }
+  for (const to of [cat, t2]) { // từ 11/2026 chỉ admin / nhân sự xếp người vào tổ
+    assert.equal((await api(srv.base, leader.token, 'PUT', `/api/hr/employees/${emp}/org-unit`, { org_unit_id: to })).status, 403);
+  }
+  assert.equal((await api(srv.base, admin.token, 'PUT', `/api/hr/employees/${emp}/org-unit`, { org_unit_id: t2 })).status, 200);
   await db.query(`UPDATE org_units SET status = 'Không hoạt động' WHERE id = $1`, [t1]);
   assert.equal((await api(srv.base, admin.token, 'PUT', `/api/hr/employees/${emp}/org-unit`, { org_unit_id: t1 })).status, 400);
 });

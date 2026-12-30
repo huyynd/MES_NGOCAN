@@ -23,8 +23,8 @@ let srv, xuong, to, leader, chief, chief2, hr, annual, sick, night;
 const mk = (who, body) => api(srv.base, who.token, 'POST', '/api/hr/leave-requests', body);
 const act = (who, id, action, body) => api(srv.base, who.token, 'POST', `/api/hr/leave-requests/${id}/${action}`, body);
 async function setBalance(e, entitled) {
-  const year = Number(FUT(0).slice(0, 4));
-  await db.query(`INSERT INTO leave_balances (employee_id, year, leave_type_id, entitled) VALUES ($1, $2, $3, $4)
+  const y = Number(FUT(0).slice(0, 4)); // đơn thử nằm 60–70 ngày tới → cuối năm rơi sang năm sau
+  for (const year of [y, y + 1]) await db.query(`INSERT INTO leave_balances (employee_id, year, leave_type_id, entitled) VALUES ($1, $2, $3, $4)
                   ON CONFLICT (employee_id, year, leave_type_id) DO UPDATE SET entitled = EXCLUDED.entitled`, [e, year, annual, entitled]);
 }
 
@@ -69,6 +69,7 @@ test('R3 GET leave-balances: số truy vấn KHÔNG tăng theo số nhân viên'
     await new Promise((r) => setTimeout(r, 600)); // pg_stat cập nhật trễ
     return Number((await db.query(`SELECT sum(xact_commit + xact_rollback)::bigint n FROM pg_stat_database WHERE datname = current_database()`)).rows[0].n) - before;
   };
+  for (let k = 0; k < 51; k++) await makeEmployee({ orgUnitId: to });
   const r = await api(srv.base, hr.token, 'GET', '/api/hr/leave-balances?year=2026');
   assert.ok(r.body.data.length > 50, `cần nhiều nhân viên để đo (${r.body.data.length})`);
   const n = await count();

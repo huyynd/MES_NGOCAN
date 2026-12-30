@@ -3,18 +3,22 @@
 // productionController.js giữ vai trò mặt tiền, xuất lại đúng các tên cũ.
 const db = require('../../core/db');
 // S1-21: chốt chặn phạm vi dữ liệu cho các đường đọc theo một lệnh — MỘT định nghĩa (luật 10).
-const { denyOutOfScope, poScopeCond } = require('../../core/lib/scopeGuard');
+const { taskScopeCond, denyTasksOutOfScope } = require('../../core/lib/scopeGuard');
 const { applyStock, stockErrorResponse, whOutboundOkSql, whInboundOkSql } = require('../../core/lib/stock');
 const rollsLib = require('../../core/lib/rolls');
 const { allocRollCode } = rollsLib;
-const { isNewFlow, RUN_TASK_STATUSES, hasIssuedMaterials, assertCanRun, assertCanRecordOutput, gateErrorResponse, isQtyReached, canComplete, materialsProgress } = require('./materialGate');
+const { isNewFlow, assertNotClosed, RUN_TASK_STATUSES, hasIssuedMaterials, assertCanRun, assertCanRecordOutput, gateErrorResponse, isQtyReached, canComplete, materialsProgress } = require('./materialGate');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const { qtyError, roundQty } = require('../../core/lib/qty');
 const { clientMessage } = require('../../core/lib/validate'); // 500: câu chung, không lộ chi tiết CSDL
 // NN-2: id lệnh không phải UUID → 404 (như /finish), không để Postgres ném lỗi 500
 const notUuid = (res, id) => (UUID_RE.test(String(id || '')) ? false : (res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' }), true));
 const { recomputeOrder } = require('./orderRecompute');
+const { stageScope, canAssign, assertTask, assertStage, assertStageChanges, NEEDS_WORKER_SQL } = require('../../core/lib/stageScope');
+const { assertHeld, assertFree, keepNewRolls } = require('../../core/lib/orderLock');
+const { workNote } = require('./workNote');
 const { machineBlockMessage } = require('./scheduleService');
+const { actualCapMessage, lastTaskNo, saveLastTaskNo } = require('./rollTaskService'); // dùng chung với cân cuộn (luật 10)
 
 // L59: SL thực / SL phế của một lần phải là số ≥ 0 (rỗng/null = chưa nhập → bỏ qua).
 // Số âm làm backflush trừ kho (delta âm), lách được trần 150% và làm sai báo cáo phế/KPI.
@@ -50,13 +54,14 @@ function orderStructureError(productType, stages, productTypes) {
 // GET /api/production-orders/:id/tasks
 exports.getTasks = async (req, res) => {
   if (notUuid(res, req.params.id)) return;
-  if (await denyOutOfScope(req, res, req.params.id)) return;   // S1-21
+  if (await denyTasksOutOfScope(req, res, req.params.id)) return;   // S1-21
   try {
     const { rows } = await db.query(`
       SELECT t.*, m.name AS machine_name, m.factory AS machine_factory
       FROM production_tasks t LEFT JOIN machines m ON m.id = t.machine_id
       WHERE t.production_order_id = $1 ORDER BY t.seq`, [req.params.id]);
-    res.json({ data: rows });
+    const { stages } = await stageScope(req); // other_stage: việc của đội khác — màn hình ẩn, vẫn gửi để lưu phân công không mất dòng
+    res.json({ data: rows.map((r) => ({ ...r, other_stage: !!stages && !stages.includes(r.stage) })) });
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy phân công' }); }
 };
 
@@ -69,13 +74,18 @@ exports.executionTasks = async (req, res) => {
     if (team)   { where.push(`t.assigned_team = $${i++}`); params.push(team); }
     if (worker) { where.push(`t.assigned_worker = $${i++}`); params.push(worker); }
     if (status) { where.push(`t.status = $${i++}`); params.push(status); }
+    const { stages } = await stageScope(req);
+    if (stages) { where.push(`t.stage = ANY($${i++})`); params.push(stages); }
     if (q)      { where.push(`(po.order_code ILIKE $${i} OR p.product_name ILIKE $${i} OR p.product_code ILIKE $${i})`); params.push(`%${q}%`); i++; }
     // S1-21: lọc phạm vi nhà máy. Gọi SAU khi mọi bộ lọc đã push để $n không lệch.
-    where.push(`(${poScopeCond(req, params)})`);
+    where.push(`(${await taskScopeCond(req, params)})`);
     const { rows } = await db.query(`
       SELECT t.id, t.task_code, t.stage, t.quantity, t.actual_qty, t.scrap_qty, t.status, t.shift,
-             t.planned_date, t.planned_end_date, t.assigned_team, t.assigned_worker,
-             m.name AS machine_name,
+             t.planned_date, t.planned_end_date, t.assigned_team, t.assigned_worker, t.assigned_worker_id, -- blow_pending: còn dòng Thổi chưa xong → tablet khóa việc Cắt (chốt 2026-12-17)
+             EXISTS (SELECT 1 FROM production_tasks b WHERE b.production_order_id = t.production_order_id AND b.stage = 'Thổi' AND b.status NOT IN ('Hoàn thành','Đã hủy')) AS blow_pending, -- roll_qty: tổng kg cuộn đã ghi từ dòng việc này
+             (SELECT COALESCE(SUM(r.actual_qty), 0) FROM production_tasks r
+               WHERE r.production_order_id = t.production_order_id AND r.note = 'Cuộn ghi trên mobile — việc ' || t.task_code) AS roll_qty,
+             ${NEEDS_WORKER_SQL} AS needs_worker, m.name AS machine_name,
              po.id AS production_order_id, po.order_code, po.due_date, po.unit,
              po.attr_color, po.attr_size, po.attr_thickness, po.specs, po.priority,
              p.product_code, p.product_name,
@@ -92,7 +102,8 @@ exports.executionTasks = async (req, res) => {
       LEFT JOIN sales_orders so ON so.id = po.sales_order_id
       WHERE ${where.join(' AND ')}
       ORDER BY (t.status IN ('Hoàn thành','Đã hủy')) ASC, CASE WHEN po.priority = 'Cao' THEN 1 WHEN po.priority = 'Trung bình' THEN 2 ELSE 3 END, po.due_date NULLS LAST, t.planned_date NULLS LAST`, params);
-    res.json({ data: rows });
+    const can_reassign = await canAssign(req);
+    res.json({ data: rows.map((r) => ({ ...r, can_reassign, work_note: workNote(r.order_note) })) }); // work_note: app hiện cho người thực thi
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lấy công việc sản xuất' }); }
 };
 
@@ -100,7 +111,7 @@ exports.executionTasks = async (req, res) => {
 exports.getTaskByCode = async (req, res) => {
   try {
     const codeParams = [req.params.code];
-    const codeScope = poScopeCond(req, codeParams);   // S1-21
+    const codeScope = await taskScopeCond(req, codeParams);   // S1-21
     const { rows } = await db.query(`
       SELECT t.*, m.name AS machine_name,
              po.order_code, po.quantity AS order_quantity, po.attr_color, po.attr_size, po.attr_thickness, po.unit,
@@ -114,8 +125,9 @@ exports.getTaskByCode = async (req, res) => {
       WHERE t.task_code = $1 AND (${codeScope}) LIMIT 1`, codeParams);
     // Lô của lệnh NGOÀI phạm vi trả CÙNG câu với lô không tồn tại — không tiết lộ lô đó có thật.
     if (!rows.length) return res.status(404).json({ message: 'Không tìm thấy lô: ' + req.params.code });
+    await assertStage(req, rows[0].stage);
     res.json(rows[0]);
-  } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi tra lô' }); }
+  } catch (err) { if (gateErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: 'Lỗi khi tra lô' }); }
 };
 
 // PUT /api/production/tasks/:taskId — cập nhật 1 lô (trạng thái/sản lượng thực/phế) + tính lại lệnh
@@ -142,10 +154,12 @@ exports.updateTask = async (req, res) => {
     await client.query('BEGIN');
     // Khoá dòng lệnh để không chạy song song với sửa lệnh / lưu phân công.
     const own = (await client.query(
-      `SELECT po.id, po.order_code, po.nvl_strict, po.status AS po_status, t.status AS task_status
+      `SELECT po.id, po.order_code, po.nvl_strict, po.status AS po_status, po.close_reason, t.status AS task_status, t.stage, t.assigned_worker, t.assigned_worker_id
        FROM production_tasks t JOIN production_orders po ON po.id = t.production_order_id
        WHERE t.id = $1 AND po.is_deleted = FALSE FOR UPDATE OF po`, [taskId])).rows[0];
     if (!own) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy lô' }); }
+    await assertTask(req, own);
+    await assertFree(client, req, own.id);
     if (own.po_status === 'Đã hủy') {
       await client.query('ROLLBACK');
       return res.status(400).json({ message: 'Lệnh sản xuất đã Hủy — không cập nhật lô được.' });
@@ -155,6 +169,7 @@ exports.updateTask = async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ message: 'Dòng đã Hoàn thành — đã khóa. Admin có thể "Hủy hoàn thành" ở màn chi tiết lệnh nếu cần sửa.' });
     }
+    if (RUN_TASK_STATUSES.has(b.status)) assertNotClosed(own);
     if (RUN_TASK_STATUSES.has(b.status) && b.status !== own.task_status) await assertCanRun(client, { ...own, status: own.po_status }); // QT2 + spec 10.11 (web + mobile)
     const r = await client.query(`UPDATE production_tasks SET ${cols.join(', ')} WHERE id = $${i} RETURNING production_order_id`, [...vals, req.params.taskId]);
     if (!r.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy lô' }); }
@@ -183,6 +198,7 @@ exports.saveTasks = async (req, res) => {
        FROM production_orders po JOIN products p ON p.id = po.product_id
        WHERE po.id = $1 AND po.is_deleted = FALSE FOR UPDATE OF po`, [poId])).rows[0];
     if (!po) return bail(404, 'Không tìm thấy lệnh sản xuất');
+    await assertHeld(client, req, poId);
     if (po.status === 'Đã hủy') return bail(400, `Lệnh đã Hủy — không thể sửa phân công.`);
     const tasks = Array.isArray(req.body.tasks) ? req.body.tasks.filter(t => t && t.stage) : [];
     for (const [idx, t] of tasks.entries()) {
@@ -196,13 +212,20 @@ exports.saveTasks = async (req, res) => {
     // Kiểm tra BẤT BIẾN trước ràng buộc cấu trúc/150% để thông báo đúng việc "không xóa dòng đã hoàn thành".
     const prevRows = (await client.query(
       `SELECT task_code, stage, quantity, actual_qty, scrap_qty, machine_id, shift, planned_date,
-              planned_end_date, assigned_team, assigned_worker, status, seq, note, assigned_worker_id, posted_qty, output_product_id, roll_code
+              planned_end_date, assigned_team, assigned_worker, status, seq, note, assigned_worker_id, posted_qty, output_product_id, roll_code, source
        FROM production_tasks WHERE production_order_id = $1`, [poId])).rows;
+    keepNewRolls(prevRows, tasks); // cuộn app vừa ghi trong lúc web đang sửa: giữ lại
     const doneByCode = new Map(prevRows.filter(r => r.status === 'Hoàn thành').map(r => [r.task_code, r]));
-    let maxSuffix = 0;
-    for (const r of prevRows) { const m = /-(\d+)$/.exec(r.task_code || ''); if (m) maxSuffix = Math.max(maxSuffix, Number(m[1])); }
+    let maxSuffix = await lastTaskNo(client, poId, prevRows); // mã dòng chỉ tăng — số đã xóa không cấp lại
 
     const incomingCodes = new Set(tasks.filter((t) => t.task_code).map((t) => t.task_code));
+    // Cân cuộn (T3): cuộn từ cân có thể được thêm SAU khi màn hình đã tải → vắng khỏi payload không có nghĩa là
+    // người dùng muốn xóa. Chỉ xóa cuộn cân mà client ĐÃ THẤY (known_codes). Client cũ không gửi known_codes
+    // → giữ mọi cuộn cân vắng mặt. Cuộn được giữ vẫn tính vào trần 150%.
+    const knownCodes = new Set(Array.isArray(req.body.known_codes) ? req.body.known_codes : []);
+    const keptScaleRows = prevRows.filter((r) => r.source === 'scale' && r.status !== 'Hoàn thành'
+      && !incomingCodes.has(r.task_code) && !knownCodes.has(r.task_code));
+    await assertStageChanges(client, req, prevRows.filter((r) => !keptScaleRows.includes(r)), tasks); // cuộn cân được giữ không phải là "xóa"
     // Dòng đã hoàn thành không được xóa (phải còn trong payload).
     const removedDone = [...doneByCode.keys()].filter((code) => !incomingCodes.has(code));
     if (removedDone.length) {
@@ -241,9 +264,9 @@ exports.saveTasks = async (req, res) => {
     const badPlan = tasks.find(t => (Number(t.quantity) || 0) > cap + 1e-6);
     if (badPlan) return bail(400, `Sản lượng một lần (${badPlan.stage} ${Number(badPlan.quantity)}) vượt quá 150% SL cần sản xuất (${po.quantity} → tối đa ${cap}).`);
     const actByStage = {};
-    tasks.forEach(t => { actByStage[t.stage] = (actByStage[t.stage] || 0) + (Number(t.actual_qty) || 0); });
-    const badAct = Object.entries(actByStage).find(([, s]) => s > cap + 1e-6);
-    if (badAct) return bail(400, `SL thực cộng dồn công đoạn ${badAct[0]} (${badAct[1]}) vượt quá 150% SL cần sản xuất (${po.quantity} → tối đa ${cap}).`);
+    [...tasks, ...keptScaleRows].forEach(t => { actByStage[t.stage] = (actByStage[t.stage] || 0) + (Number(t.actual_qty) || 0); });
+    const badAct = actualCapMessage(po.quantity, actByStage);
+    if (badAct) return bail(400, badAct);
 
     // E2: máy "Bảo trì" không được phân công cho dòng mới / dòng đổi máy (dòng cũ giữ nguyên máy thì bỏ qua)
     const prevMachine = new Map(prevRows.map((r) => [r.task_code, r.machine_id]));
@@ -256,6 +279,7 @@ exports.saveTasks = async (req, res) => {
     // Trước đây DELETE hết rồi INSERT lại → id đổi → PUT /production/tasks/<id cũ> 404.
     const keepCodes = new Set();
     for (const t of tasks) if (t.task_code && prevMachine.has(t.task_code)) keepCodes.add(t.task_code);
+    for (const r of keptScaleRows) keepCodes.add(r.task_code);
     await client.query(
       `DELETE FROM production_tasks WHERE production_order_id = $1 AND task_code <> ALL($2::text[])`, [poId, [...keepCodes]]);
     const used = new Set(); // 1 task_code chỉ cập nhật 1 lần (payload lỡ gửi trùng mã → dòng sau thành dòng mới)
@@ -300,6 +324,10 @@ exports.saveTasks = async (req, res) => {
       }
       n++;
     }
+    for (const r of keptScaleRows) { // cuộn cân được giữ xếp sau các dòng trong payload
+      await client.query(`UPDATE production_tasks SET seq = $3 WHERE production_order_id = $1 AND task_code = $2`, [poId, r.task_code, n++]);
+    }
+    await saveLastTaskNo(client, poId, maxSuffix);
     await recomputeOrder(client, poId);
     await client.query('COMMIT');
     res.json({ message: 'Đã lưu phân công', count: tasks.length });

@@ -22,6 +22,7 @@ const PermissionsModule = lazy(() => import("./src/modules/auth/PermissionEditor
 const RolesModule = lazy(() => import("./src/modules/auth/Roles.jsx"));
 const ProductionModule = lazy(() => import("./src/modules/production/Production.jsx"));
 const ExecutionModule = lazy(() => import("./src/modules/production/Execution.jsx"));
+const ScaleStation = lazy(() => import("./src/modules/production/ScaleStation.jsx"));
 const PlanningModule = lazy(() => import("./src/modules/production/Planning.jsx"));
 const OrderStatusModule = lazy(() => import("./src/modules/production/Planning.jsx").then((m) => ({ default: m.OrderStatusModule })));
 const WorkScheduleModule = lazy(() => import("./src/modules/production/WorkSchedule.jsx"));
@@ -46,6 +47,17 @@ const InventoryReport = lazy(() => import("./src/modules/reports/InventoryReport
 const EmployeeReport = lazy(() => import("./src/modules/reports/EmployeeReport.jsx"));
 const OutputReport = lazy(() => import("./src/modules/production/OutputReport.jsx"));
 const ScrapModule = lazy(() => import("./src/modules/production/ScrapModule.jsx"));
+// Chấm công & Nghỉ phép
+const HrScreen = lazy(() => import("./src/modules/hr/HrPage.jsx").then((m) => ({ default: m.HrScreen })));
+const ProductionUnits = lazy(() => import("./src/modules/hr/ProductionUnits.jsx"));
+const HrConfig = lazy(() => import("./src/modules/hr/HrConfig.jsx"));
+const PunchHistory = lazy(() => import("./src/modules/hr/PunchHistory.jsx"));
+const HrInbox = lazy(() => import("./src/modules/hr/HrInbox.jsx"));
+const WorkdayList = lazy(() => import("./src/modules/hr/WorkdayList.jsx"));
+const ShiftPlanner = lazy(() => import("./src/modules/hr/ShiftPlanner.jsx"));
+const LeaveRequests = lazy(() => import("./src/modules/hr/LeaveRequests.jsx"));
+const LeaveBalances = lazy(() => import("./src/modules/hr/LeaveBalances.jsx"));
+const Timesheet = lazy(() => import("./src/modules/hr/Timesheet.jsx"));
 // P2-09: màn của extension (tái chế…) KHÔNG import thẳng ở đây — lấy menu / route qua registry (spec §2).
 
 /* =====================================================================
@@ -198,6 +210,7 @@ export default function MesApp() {
                 onExit={prodOrderBack ? () => { const b = prodOrderBack; setProdOrderBack(null); navigate(b); } : null} /> : loadingEl} />
               <Route path="/orderstatus" element={lookups ? <OrderStatusModule lookups={lookups} onOpenOrder={goProductionOrder} /> : loadingEl} />
               <Route path="/execution" element={needLookups(ExecutionModule)} />
+              <Route path="/scale" element={needLookups(ScaleStation)} />
               <Route path="/scrap" element={<ScrapModule onOpenOrder={goProductionOrder} />} />
               {/* P2-09: route của extension đang bật (tái chế…) — tắt thì không dựng, như trang không tồn tại */}
               {extRoutes(appSettings).map(({ path, Component }) => <Route key={path} path={path} element={<Component />} />)}
@@ -210,6 +223,15 @@ export default function MesApp() {
               <Route path="/traceability/lot" element={<TraceabilityLot />} />
               <Route path="/master-data/roles" element={<RolesModule />} />
               <Route path="/settings" element={<SettingsScreen />} />
+              <Route path="/hr/units" element={<HrScreen><ProductionUnits /></HrScreen>} />
+              <Route path="/hr/config" element={<HrScreen><HrConfig /></HrScreen>} />{/* [HR-G1] CHƯA PHÁT HÀNH */}
+              <Route path="/hr/punches" element={<HrScreen><PunchHistory /></HrScreen>} />{/* [HR-G2] CHƯA PHÁT HÀNH */}
+              <Route path="/hr/inbox" element={<HrScreen><HrInbox /></HrScreen>} />{/* [HR-G3] CHƯA PHÁT HÀNH */}
+              <Route path="/hr/days" element={<HrScreen><WorkdayList /></HrScreen>} />{/* [HR-G3] */}
+              <Route path="/hr/shift-plan" element={<HrScreen><ShiftPlanner /></HrScreen>} />{/* [HR-G3] */}
+              <Route path="/hr/leave" element={<HrScreen><LeaveRequests /></HrScreen>} />{/* [HR-G4] CHƯA PHÁT HÀNH */}
+              <Route path="/hr/leave-balances" element={<HrScreen><LeaveBalances /></HrScreen>} />{/* [HR-G4] */}
+              <Route path="/hr/timesheet" element={<HrScreen><Timesheet /></HrScreen>} />{/* [HR-G5] CHƯA PHÁT HÀNH */}
               <Route path="/master-data/:entity" element={lookups ? <MasterDataWrapper lookups={lookups} onOpenOrder={goSalesOrder} onOpenProductionOrder={goProductionOrder} /> : loadingEl} />
               <Route path="/workschedule" element={needLookups(WorkScheduleModule)} />
               <Route path="/qrlabels" element={<QrLabelsModule />} />

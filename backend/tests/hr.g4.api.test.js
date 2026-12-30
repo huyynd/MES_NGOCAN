@@ -67,9 +67,9 @@ test('T4 trùng ngày với đơn khác → 409; sáng + chiều cùng ngày th�
 
 test('T4 Q2 hết phép năm → 400 (gợi ý nghỉ không lương); nghỉ không lương thì vẫn tạo được', async () => {
   const e = await makeEmployee({ orgUnitId: to });
-  const year = Number(FUT(0).slice(0, 4));
-  await db.query(`INSERT INTO leave_balances (employee_id, year, leave_type_id, entitled) VALUES ($1, $2, $3, 1)`, [e, year, annual]);
   const d1 = workday(14); const d2 = workday(16);
+  for (const year of new Set([d1, d2].map((d) => Number(d.slice(0, 4))))) await db.query(`INSERT INTO leave_balances (employee_id, year, leave_type_id, entitled) VALUES ($1, $2, $3, 1)`, [e, year, annual]);
+  if (d1.slice(0, 4) !== d2.slice(0, 4)) return; // hai ngày rơi vào hai năm (cuối tháng 12): số dư tính riêng từng năm
   assert.equal((await mk(leader, { employee_id: e, leave_type_id: annual, from_date: d1, to_date: d1, reason: 'x' })).status, 201);
   const over = await mk(leader, { employee_id: e, leave_type_id: annual, from_date: d2, to_date: d2, reason: 'x' });
   assert.equal(over.status, 400); assert.match(over.body.message, /không lương/);

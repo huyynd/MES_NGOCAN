@@ -2,7 +2,7 @@ const db = require('../../core/db');
 // S1-21: phạm vi dữ liệu theo nhà máy cho HAI đường phế có nối tới lệnh sản xuất.
 // Các đường phế khác (phiếu ghi nhận theo ngày, tổng hợp, thống kê) KHÔNG nối được: phế ghi theo
 // NGÀY + NHÂN VIÊN, không gắn lệnh cũng không gắn nhà máy (thiết kế §9) → không có cột nào để lọc.
-const { poScopeCond } = require('../../core/lib/scopeGuard');
+const { taskScopeCond } = require('../../core/lib/scopeGuard');
 const { vnToday } = require('../../core/lib/dates');
 const { scrapByDay } = require('../../core/lib/scrapSummary');
 const { applyStock, stockErrorResponse } = require('../../core/lib/stock');
@@ -34,7 +34,7 @@ exports.getDailyWos = async (req, res) => {
 
     // Lấy các lệnh SX liên quan đến nhân viên trong ngày ghi nhận (bao gồm đang sản xuất hoặc đã cập nhật trong ngày)
     const wosParams = [worker_name, date];
-    const wosScope = poScopeCond(req, wosParams);   // S1-21
+    const wosScope = await taskScopeCond(req, wosParams, 'pt');   // S1-21
     const { rows } = await db.query(`
       SELECT 
         po.id as order_id,
@@ -250,7 +250,7 @@ exports.getDailyDetails = async (req, res) => {
 
     // Fetch tasks completed by worker on this date
     const detParams = [worker_name, date];
-    const detScope = poScopeCond(req, detParams);   // S1-21
+    const detScope = await taskScopeCond(req, detParams, 'pt');   // S1-21
     const tasksQuery = await db.query(`
       SELECT 
         pt.id as task_id,

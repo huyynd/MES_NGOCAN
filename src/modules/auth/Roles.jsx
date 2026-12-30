@@ -1,19 +1,26 @@
 import React, { useState, useEffect } from "react";
 import { Shield, Plus, Edit, Trash2, Users, AlertCircle, Search, RotateCcw, Save } from "lucide-react";
-import { ListHeader, DataTable, Section, useSaving, useRemembered, DialogBehavior, confirmClose } from "../../components.jsx";
+import { ListHeader, DataTable, Section, useSaving, useRemembered, DialogBehavior, confirmClose, Select } from "../../components.jsx";
 import { roles, users } from "../../mesApi.js";
 import { toast, inputCls, statusClass } from "../../ui.js";
 import { PermissionEditor } from "./PermissionEditor.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
+import LockedEdit from "../../LockedEdit.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
+
+const NO_PERMS = {}; // cố định để bảng quyền không bị đặt lại mỗi lần vẽ lại
 
 function RoleForm({ record, onBack, onSaved }) {
   const isEdit = !!record?.id;
-  const [f, setF] = useState({ 
-    role_code: record?.role_code || "",
-    name: record?.name || "", 
-    description: record?.description || "", 
-    status: record?.status || "Hoạt động" 
-  });
+  const toForm = (r) => ({ role_code: r?.role_code || "", name: r?.name || "", description: r?.description || "", status: r?.status || "Hoạt động" });
+  const [f, setF] = useState(() => toForm(record));
+  // Mở ra là xem, bấm Sửa mới giữ khóa và tải bản mới nhất (docs/specs/khoa-sua-dung-chung.md)
+  const load = async () => {
+    try { setF(toForm(await roles.get(record.id))); return true; }
+    catch (e) { toast.error("Lỗi tải vai trò: " + e.message); return false; }
+  };
+  const mode = useEditMode(isEdit && `/roles/${record.id}`, load);
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }));
   
   const [saving, guard] = useSaving();
@@ -22,7 +29,7 @@ function RoleForm({ record, onBack, onSaved }) {
     try {
       if (isEdit) {
         await roles.update(record.id, f);
-        toast.success("Đã lưu vai trò thành công"); // ở lại form
+        toast.success("Đã lưu vai trò thành công"); mode.stop(); // ở lại form
       } else {
         const created = await roles.create(f);
         toast.success("Đã lưu vai trò thành công");
@@ -36,12 +43,17 @@ function RoleForm({ record, onBack, onSaved }) {
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-        <h2 className="text-xl font-bold text-slate-800">{isEdit ? "Sửa vai trò" : "Thêm vai trò mới"}</h2>
+        <h2 className="text-xl font-bold text-slate-800">{!isEdit ? "Thêm vai trò mới" : mode.editing ? "Sửa vai trò" : "Chi tiết vai trò"}</h2>
         <div className="flex items-center gap-2">
-          <button onClick={onBack} className="px-4 py-2 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium transition-colors">Hủy</button>
-          <button onClick={() => guard(save)} disabled={saving} className="btn-primary disabled:opacity-60"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu"}</button>
+          <button onClick={onBack} className="px-4 py-2 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg text-sm font-medium transition-colors">{isEdit ? "Quay lại" : "Hủy"}</button>
+          {!mode.editing ? <EditButton mode={mode} /> : <>
+            {isEdit && <button type="button" onClick={mode.stop} disabled={saving} className="btn-ghost">Hủy</button>}
+            <button onClick={() => guard(save)} disabled={saving || !mode.canSave} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu"}</button>
+          </>}
         </div>
       </div>
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
+      <fieldset disabled={!mode.editing}>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1">Mã vai trò (tự sinh nếu để trống)</label>
@@ -53,16 +65,17 @@ function RoleForm({ record, onBack, onSaved }) {
         </div>
         <div className="md:col-span-2">
           <label className="block text-sm font-medium text-slate-700 mb-1">Trạng thái</label>
-          <select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}>
+          <Select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}>
             <option>Hoạt động</option>
             <option>Không hoạt động</option>
-          </select>
+          </Select>
         </div>
         <div className="md:col-span-2">
           <label className="block text-sm font-medium text-slate-700 mb-1">Mô tả</label>
           <textarea className={inputCls + " resize-none"} rows="3" value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="Mô tả vai trò này làm gì…"></textarea>
         </div>
       </div>
+      </fieldset>
     </div>
   );
 }
@@ -106,6 +119,12 @@ export default function RolesModule() {
     fetchUsers();
   }, []);
 
+  // Bảng quyền của vai trò: mở ra là xem, bấm Sửa mới giữ khóa
+  const permMode = useEditMode(selectedRole && `/roles/${selectedRole.id}`, async () => {
+    try { const r = await roles.get(selectedRole.id); setSelectedRole((s) => s && { ...s, ...r }); return true; }
+    catch (e) { toast.error("Lỗi tải vai trò: " + e.message); return false; }
+  });
+
   const handleRoleSelect = (role) => {
     setSelectedRole(role);
     setActiveTab("permissions");
@@ -132,10 +151,10 @@ export default function RolesModule() {
     try {
       await roles.savePermissions(selectedRole.id, newPerms, selectedRole.parent_id || null);
       toast.success("Cập nhật quyền vai trò thành công");
+      permMode.stop();
       fetchRoles();
-      setSelectedRole({ ...selectedRole, permissions: newPerms });
     } catch (e) {
-      toast.error("Cập nhật quyền thất bại");
+      toast.error("Cập nhật quyền thất bại: " + e.message);
     }
   };
 
@@ -147,7 +166,7 @@ export default function RolesModule() {
       fetchUsers();
       setEditingUser(null);
     } catch (e) {
-      toast.error("Cập nhật quyền tài khoản thất bại");
+      toast.error("Cập nhật quyền tài khoản thất bại: " + e.message);
     }
   };
 
@@ -218,7 +237,7 @@ export default function RolesModule() {
 
         <div className="p-4 bg-white flex-1 min-h-[500px]">
           {activeTab === "permissions" && (
-            <PermissionEditor roleName={selectedRole.name} initialPerms={selectedRole.permissions || {}} onSave={handleSaveRolePerms} onCancel={() => setSelectedRole(null)} />
+            <PermissionEditor roleName={selectedRole.name} initialPerms={selectedRole.permissions || NO_PERMS} mode={permMode} onSave={handleSaveRolePerms} onCancel={() => setSelectedRole(null)} />
           )}
           
           {activeTab === "users" && (
@@ -246,6 +265,7 @@ export default function RolesModule() {
       </div>
 
       {editingUser && (
+        <LockedEdit base={`/users/${editingUser.id}`} title={`Quyền bổ sung: ${editingUser.username}`} fetchFresh={() => users.get(editingUser.id)} onClose={() => setEditingUser(null)}>{(fresh, bar) => (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
             <DialogBehavior onClose={() => setEditingUser(null)} />
@@ -257,10 +277,11 @@ export default function RolesModule() {
               <button onClick={(e) => confirmClose(e, () => setEditingUser(null))} aria-label="Đóng" className="p-2 text-slate-400 hover:bg-white rounded-lg transition"><Trash2 size={20}/></button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 bg-slate-50">
-              <PermissionEditor roleName={editingUser.username} initialPerms={editingUser.permissions || {}} onSave={handleSaveUserPerms} onCancel={() => setEditingUser(null)} />
+              {bar}
+              <PermissionEditor roleName={editingUser.username} initialPerms={fresh.permissions || NO_PERMS} blocked={!!bar} onSave={handleSaveUserPerms} onCancel={() => setEditingUser(null)} />
             </div>
           </div>
-        </div>
+        </div>)}</LockedEdit>
       )}
     </div>
   );

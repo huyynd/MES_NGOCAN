@@ -3,6 +3,8 @@ const db = require('../../core/db');
 const { guardDelete } = require('../../core/lib/deleteGuard');
 const { upUnit } = require('../../core/lib/units');
 const { syncLinkedBom } = require('../../core/lib/bomSync');
+const { lockErrorResponse } = require('../../core/lib/editLock');
+const { bomLock } = require('./engineeringLocks');
 const { clientMessage } = require('../../core/lib/validate');
 
 const numOrNull = (v) => (v === '' || v == null ? null : Number(v));
@@ -66,7 +68,10 @@ async function saveSteps(client, processId, steps) {
  * Gắn 1 BOM với quy trình này (chọn tay). Đặt boms.process_id, gỡ BOM khác đang gắn (nếu có).
  *  bomId rỗng → gỡ liên kết.
  */
-async function linkBom(client, processId, bomId) {
+async function linkBom(client, req, processId, bomId) {
+  // Quy trình ghi cả dòng NVL của BOM gắn kèm → BOM nào sắp bị ghi mà đang có người sửa thì dừng
+  const { rows } = await client.query(`SELECT id, bom_code, process_id FROM boms WHERE (process_id = $1 OR id = $2) AND is_deleted = FALSE ORDER BY id FOR UPDATE`, [processId, bomId]);
+  for (const x of rows) await bomLock.assertFree(client, req, x.id, `định mức ${x.bom_code || ''}`.trim());
   if (bomId) {
     await client.query(`UPDATE boms SET process_id = NULL WHERE process_id = $1 AND id <> $2`, [processId, bomId]);
     await client.query(`UPDATE boms SET process_id = $1, updated_at = now() WHERE id = $2 AND is_deleted = FALSE`, [processId, bomId]);
@@ -85,11 +90,11 @@ exports.create = async (req, res) => {
       `INSERT INTO tech_processes (name, product_id, status, note) VALUES ($1,$2,$3,$4) RETURNING *`,
       [b.name, b.product_id || null, b.status || 'Hoạt động', b.note || null]);
     await saveSteps(client, rows[0].id, b.steps);
-    if (b.linked_bom_id !== undefined) await linkBom(client, rows[0].id, b.linked_bom_id || null);
+    if (b.linked_bom_id !== undefined) await linkBom(client, req, rows[0].id, b.linked_bom_id || null);
     await syncLinkedBom(client, rows[0].id);
     await client.query('COMMIT');
     res.status(201).json(rows[0]);
-  } catch (err) { await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi tạo quy trình') }); }
+  } catch (err) { await client.query('ROLLBACK'); if (lockErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi tạo quy trình') }); }
   finally { client.release(); }
 };
 
@@ -106,11 +111,11 @@ exports.update = async (req, res) => {
       if (!r.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy quy trình' }); }
     }
     if (b.steps !== undefined) await saveSteps(client, req.params.id, b.steps);
-    if (b.linked_bom_id !== undefined) await linkBom(client, req.params.id, b.linked_bom_id || null);
+    if (b.linked_bom_id !== undefined) await linkBom(client, req, req.params.id, b.linked_bom_id || null);
     await syncLinkedBom(client, req.params.id);
     await client.query('COMMIT');
     res.json({ message: 'Đã cập nhật quy trình' });
-  } catch (err) { await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi cập nhật') }); }
+  } catch (err) { await client.query('ROLLBACK'); if (lockErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi cập nhật') }); }
   finally { client.release(); }
 };
 

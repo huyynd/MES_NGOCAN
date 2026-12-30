@@ -18,6 +18,7 @@ const { EPS, computeConsumption, getIssuedState, producedQtyLastStage, nonMateri
 const notUuid = (res, id) => (UUID_RE.test(String(id || '')) ? false : (res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' }), true));
 const { plannedLinesError, replacePlannedLines } = require('./materialPlanService');
 const { recomputeOrder } = require('./orderRecompute');
+const { assertFree } = require('../../core/lib/orderLock');
 
 // POST /api/production-orders/:id/request-materials — YÊU CẦU NVL: tạo PHIẾU "Chờ xuất" cho phần còn thiếu (lần đầu hoặc bổ sung)
 exports.requestMaterials = async (req, res) => {
@@ -37,6 +38,7 @@ exports.requestMaterials = async (req, res) => {
     const po = (await client.query(
       `SELECT order_code, materials_issued, status, nvl_strict FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' }); }
+    await assertFree(client, req, poId);
     const strict = isNewFlow(po);
     if (['Đã hủy', 'Hoàn thành'].includes(po.status)) {
       await client.query('ROLLBACK');
@@ -108,7 +110,7 @@ exports.requestMaterials = async (req, res) => {
     await client.query('COMMIT');
     res.json({ message: `Đã tạo phiếu xuất kho ${slip.slip_code} (Chờ xuất). Vào Kho → Xuất kho để xác nhận trừ tồn.`, slip_code: slip.slip_code, slip_id: slip.id, count: plan.length });
   } catch (err) {
-    await client.query('ROLLBACK'); console.error(err);
+    await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err);
     if (stockErrorResponse(res, err)) return;
     res.status(500).json({ message: 'Lỗi khi yêu cầu NVL — vui lòng thử lại hoặc báo quản trị.' }); // không trả chi tiết CSDL
   }
@@ -145,6 +147,7 @@ exports.createMaterialReturn = async (req, res) => {
     const po = (await client.query(`SELECT id, order_code, status, quantity, nvl_strict, close_reason FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy lệnh sản xuất' }); }
     if (po.status === 'Đã hủy') { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Lệnh đã Hủy — NVL đã được trả khi hủy lệnh.' }); }
+    await assertFree(client, req, poId);
     // D14 — LỆNH ĐÃ ĐÓNG = ĐÃ CHỐT SỔ, không trả NVL được nữa. Chặn MỘT CHIỀU (chủ dự án chốt
     // 2026-12-08): "trả rồi mới đóng" VẪN CHO QUA (bên đóng thấy không còn gì để trả → hao hụt 0,
     // sổ đúng); chỉ chặn "đóng rồi mới trả".
@@ -213,7 +216,7 @@ exports.createMaterialReturn = async (req, res) => {
     await client.query('COMMIT');
     res.status(201).json({ message: `Đã lập phiếu ${code} và nhập NVL về kho.`, return_code: code });
   } catch (err) {
-    await client.query('ROLLBACK'); console.error(err);
+    await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err);
     if (stockErrorResponse(res, err)) return;
     res.status(500).json({ message: 'Lỗi khi trả NVL' });
   } finally { client.release(); }

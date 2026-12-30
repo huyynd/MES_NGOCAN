@@ -27,6 +27,8 @@ const {
 const {
   EPS, RUN_TASK_STATUSES, computeConsumption, getIssuedState, producedQtyLastStage, canComplete,
 } = require('./materialGate');
+const { assertFree } = require('../../core/lib/orderLock');
+const { gateErrorResponse } = require('../../core/lib/gateError');
 const production = require('./productionController');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -415,6 +417,7 @@ exports.close = async (req, res) => {
       `SELECT id, order_code, status, quantity, unit, nvl_strict, close_reason, sales_order_id
          FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) return bail(404, { message: 'Không tìm thấy lệnh sản xuất' });
+    await assertFree(client, req, poId, `lệnh ${po.order_code}`); // đang có người sửa lệnh này → chờ, hoặc Admin mở khóa (chủ dự án chốt 2026-12-29)
     if (OPEN_PO_STATUSES.includes(po.status)) {
       return bail(400, { message: `Lệnh ${po.order_code} đang "${po.status}" — không cần đóng. Muốn làm tiếp thì bấm "Hủy hoàn thành".` });
     }
@@ -535,7 +538,7 @@ exports.close = async (req, res) => {
       period_month: period.period_month, window: win,
     });
   } catch (err) {
-    await client.query('ROLLBACK'); if (closeWindowErrorResponse(res, err)) return; // lỗi nghiệp vụ (ngoài khoảng ngày) — không log như lỗi hệ thống
+    await client.query('ROLLBACK'); if (closeWindowErrorResponse(res, err) || gateErrorResponse(res, err)) return; // lỗi nghiệp vụ — không log như lỗi hệ thống
     console.error(err);
     if (stockErrorResponse(res, err)) return;
     res.status(400).json({ message: clientMessage(err, 'Lỗi khi đóng lệnh') });
@@ -587,6 +590,7 @@ exports.reopen = async (req, res) => {
       `SELECT id, order_code, status, close_reason, close_note, closed_by_name, closed_at, sales_order_id
          FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) return bail(404, { message: 'Không tìm thấy lệnh sản xuất' });
+    await assertFree(client, req, poId, `lệnh ${po.order_code}`); // đang có người sửa lệnh này → chờ, hoặc Admin mở khóa (chủ dự án chốt 2026-12-29)
     if (po.close_reason == null) {
       return bail(400, { message: `Lệnh ${po.order_code} không phải lệnh đóng thủ công — "Hủy hoàn thành" chỉ dùng cho lệnh đã đóng ở bước chốt cuối tháng.` });
     }
@@ -637,7 +641,7 @@ exports.reopen = async (req, res) => {
         : null,
     });
   } catch (err) {
-    await client.query('ROLLBACK'); console.error(err);
+    await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err);
     if (stockErrorResponse(res, err)) return;
     res.status(400).json({ message: clientMessage(err, 'Lỗi khi hủy hoàn thành lệnh') });
   } finally { client.release(); }

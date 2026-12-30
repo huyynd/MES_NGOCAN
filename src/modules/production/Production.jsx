@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import { production } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
 import { fmt, fmtDate, statusClass, toast, todayYmd } from "../../ui.js";
-import { ListHeader, DataTable, useRemembered, LoadError } from "../../components.jsx";
+import { ListHeader, DataTable, useRemembered, LoadError, Select } from "../../components.jsx";
 import { useCloseWindow, CloseDialog, PeriodHistoryButton, closeReasonLabel, monthVi, vnDate } from "./closing.jsx";
 import ProductionGantt from "./ProductionGantt.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
@@ -207,11 +207,11 @@ export default function ProductionModule({ lookups, focusId, onFocusConsumed, on
   return (
     <div className="space-y-5">
       <ListHeader title="Lệnh sản xuất" actions={<>
-        <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Phạm vi lệnh" title="Phạm vi lệnh hiển thị"
+        <Select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Phạm vi lệnh" title="Phạm vi lệnh hiển thị"
           className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700">
           <option value="recent">Chưa xong + 90 ngày</option>
           <option value="all">Tất cả lệnh</option>
-        </select>
+        </Select>
         <div className="flex rounded-lg border border-slate-200 overflow-hidden text-sm">
           <button onClick={() => setMode("table")} className={`flex items-center gap-1.5 px-3 py-1.5 ${mode === "table" ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}><List size={15} /> Bảng</button>
           <button onClick={() => setMode("gantt")} className={`flex items-center gap-1.5 px-3 py-1.5 ${mode === "gantt" ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}><GanttChartSquare size={15} /> Gantt</button>

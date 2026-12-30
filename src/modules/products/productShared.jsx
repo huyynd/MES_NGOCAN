@@ -1,5 +1,5 @@
 // P2-13: tách từ MesApp.jsx (chuyển nguyên khối, không đổi logic).
-import { getToken } from "../../mesApi.js";
+import { getToken, editLockHeader } from "../../mesApi.js";
 
 // P2-12: xlsx nạp khi cần (loadXlsx) — không nằm trong file JS đầu
 export const loadXlsx = () => import("xlsx");
@@ -16,7 +16,7 @@ async function http(path, opts) {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}), ...editLockHeader(),
     },
     ...opts,
   });

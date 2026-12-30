@@ -277,6 +277,10 @@
 - **Đã kiểm chứng:** 6 test `backend/tests/settings.neutral.test.js` (DB riêng): quét mã nguồn; DEFS rỗng; CSDL mới → ô trống; CSDL đã có dữ liệu → mục 49 chép giá trị (phiếu không mất tên); admin đã sửa → không ghi đè; CORS mặc định không tin tên miền khách. Kiểm ngược: bỏ điều kiện "đã có dữ liệu" → CSDL mới bị gán thông tin khách → đỏ. `npm test` **473/473** sạch 2 lượt; build xanh.
 - **Có thay đổi CSDL (mục 49, chỉ thêm dòng thiếu, không ghi đè) → khi deploy chạy `npm run migrate`.**
 
+### D27 — Quyền Thực thi xem được việc của đội mình (bổ sung D12)
+- **Ngày:** 2026-12-29. **Chủ dự án chốt** khi gộp nhánh chấm công: D12 đòi quyền xem Lệnh sản xuất cho cả danh sách việc, nên vai trò "Công nhân" (tổ trưởng cũng dùng) thấy trống.
+- **Quy tắc:** có quyền xem Thực thi + gắn đội → thấy việc thuộc công đoạn của đội. Lệnh sản xuất, Gantt, NVL giữ nguyên D12. Chi tiết: `docs/specs/phan-quyen-cong-doan.md` mục 2.
+
 ### D26 — P2-04 (phân trang server): TẠM HOÃN, chờ số liệu PRD
 - **Ngày:** 2026-12-08. **Chủ dự án chốt: tạm hoãn**, chờ số dòng thật trên PRD (câu thống kê P0-00a, `docs/audit/08-hieu-nang.md` §6) rồi mới quyết.
 - **Vì sao không làm theo đúng chữ lộ trình ("mặc định 200 dòng") — khảo sát 2026-12-08:**

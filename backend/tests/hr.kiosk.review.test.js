@@ -130,7 +130,7 @@ test('#7 photo_id chỉ được gắn khi đang NULL và ảnh phải cùng nh�
     [photoStore.makeKey(new Date(), 'image/webp'), other]);
   const { rows: [noPhoto] } = await db.query(
     `INSERT INTO attendance_punches (employee_id, punched_at, direction, work_date, source, idempotency_key)
-     VALUES ($1, now() - interval '3 hours', 'IN', current_date, 'online', $2) RETURNING id`, [e, `np-${uid()}`]);
+     VALUES ($1, now() - interval '3 hours', 'IN', (now() - interval '3 hours')::date, 'online', $2) RETURNING id`, [e, `np-${uid()}`]);
   await assert.rejects(db.query('UPDATE attendance_punches SET photo_id = $1 WHERE id = $2', [ph.id, noPhoto.id]), /cùng nhân viên/);
 });
 

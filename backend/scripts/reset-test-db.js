@@ -86,6 +86,10 @@ async function recreate(TEST_DB, attempt = 1) {
       if (err.stderr) console.error(String(err.stderr));
       process.exit(1);
     }
+    // Test chấm công (hr.*) cần ca CA_NGAY / CA_DEM + tổ mẫu của seed_hr.js
+    if (TEST_DB === DEFAULT_DB) {
+      execFileSync(process.execPath, [path.join(__dirname, 'seed_hr.js')], { env: { ...process.env, PGDATABASE: TEST_DB }, stdio: 'pipe' });
+    }
     console.log(`Đã dựng lại DB test sạch: ${TEST_DB}`);
   }
 })().catch((err) => {

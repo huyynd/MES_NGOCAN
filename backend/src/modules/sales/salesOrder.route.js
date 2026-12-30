@@ -3,6 +3,7 @@ const router = express.Router();
 const { requirePerm, requireAnyPerm } = require('../../core/requireAuth');
 const { hideCustomerContact } = require('../../core/lib/visibility');
 const salesOrders = require('./salesOrderController');
+const { orderLock } = require('./salesLocks');
 const { uuidParam } = require('../../core/lib/validate');
 // :id không phải UUID → 404 trước khi chạm CSDL
 router.param('id', uuidParam('Không tìm thấy bản ghi'));
@@ -20,8 +21,9 @@ router.get('/customers/:id/deliverable-orders', ...canReadOrders, salesOrders.de
 router.get('/sales-orders', ...canReadOrders, salesOrders.list);
 router.post('/sales-orders', requirePerm('orders:create'), salesOrders.create);
 router.get('/sales-orders/:id', ...canReadOrders, salesOrders.getById);
-router.put('/sales-orders/:id', requirePerm('orders:edit'), salesOrders.update);
-router.delete('/sales-orders/:id', requirePerm('orders:delete'), salesOrders.remove);
+router.put('/sales-orders/:id', requirePerm('orders:edit'), orderLock.requireHeld, salesOrders.update);
+router.delete('/sales-orders/:id', requirePerm('orders:delete'), orderLock.requireFree, salesOrders.remove);
+orderLock.mount(router, '/sales-orders/:id', { view: canReadOrders, edit: requirePerm('orders:edit') });
 
 // R6 — đóng đơn giao thiếu / "Hủy hoàn thành". Quyền kiểm TRONG controller (production.close_period,
 // không phải quyền 'orders'), vì "Đóng" còn bị giới hạn khoảng ngày chốt cuối tháng còn "Hủy hoàn

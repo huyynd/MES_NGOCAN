@@ -7,9 +7,12 @@ import { DebtBanner } from "./debtUi.jsx";
 
 const ordersApi = resource("sales-orders");
 import { usePerm } from "../../perm.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
+import LockedEdit from "../../LockedEdit.jsx";
 import {  inputCls, fmt, fmtDate, statusClass , toast, todayYmd } from "../../ui.js";
 import { specShort, specKeyLabel } from "../../specs.js";
-import { PageHeader, Section, ListHeader, DataTable, Logo, UnitSelect, SearchSelect, useSaving, LoadError, DialogBehavior, confirmClose, DateInput, LsxProgressChip } from "../../components.jsx";
+import { PageHeader, Section, ListHeader, DataTable, Logo, UnitSelect, SearchSelect, useSaving, LoadError, DialogBehavior, confirmClose, DateInput, LsxProgressChip, Select } from "../../components.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
 // Bảng chuyển trạng thái (khớp backend). "Giao hàng" chỉ đặt qua nút Giao hàng (trừ tồn).
@@ -148,11 +151,11 @@ function ReturnModal({ id, noteCode, lookups, onClose, onSaved }) {
                     <td className="px-3 py-2"><input type="number" min="0" step="any" disabled={left(l) <= 0} className={inputCls + " text-right no-spin"}
                       value={qty[l.trx_id] ?? ""} placeholder={left(l) > 0 ? `≤ ${fmt(left(l))}` : "đã trả hết"}
                       onChange={(e) => setQty((s) => ({ ...s, [l.trx_id]: e.target.value }))} /></td>
-                    <td className="px-3 py-2"><select className={inputCls} value={loc[l.trx_id] || ""} disabled={left(l) <= 0}
+                    <td className="px-3 py-2"><Select className={inputCls} value={loc[l.trx_id] || ""} disabled={left(l) <= 0}
                       onChange={(e) => setLoc((s) => ({ ...s, [l.trx_id]: e.target.value }))}>
                       <option value="">-- Chọn vị trí --</option>
                       {(lookups.locations || []).map((x) => <option key={x.id} value={x.id}>{x.warehouse_name} · {x.name}</option>)}
-                    </select></td>
+                    </Select></td>
                   </tr>
                 ))}
               </tbody>
@@ -186,7 +189,7 @@ const overNoteMsg = (list, label) => {
 };
 
 /* Sửa riêng ghi chú từng dòng của phiếu đã giao (không đụng SL/giá/trạng thái) */
-function ItemNotesModal({ id, noteCode, items, onClose, onSaved }) {
+function ItemNotesModal({ id, noteCode, items, onClose, onSaved, bar }) {
   const [notes, setNotes] = useState(() => Object.fromEntries(items.map((it) => [it.id, it.note || ""])));
   const [saving, guard] = useSaving();
   const save = async () => {
@@ -207,6 +210,7 @@ function ItemNotesModal({ id, noteCode, items, onClose, onSaved }) {
           <h3 className="text-lg font-bold text-slate-800">Sửa ghi chú dòng — phiếu giao {noteCode}</h3>
           <button type="button" onClick={(e) => confirmClose(e, onClose)} className="text-slate-400 hover:text-slate-600" title="Đóng" aria-label="Đóng"><X size={18} /></button>
         </div>
+        {bar}
         <div className="rounded-lg border border-slate-200 overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="bg-slate-50 text-slate-500 text-xs uppercase tracking-wide">
@@ -230,7 +234,7 @@ function ItemNotesModal({ id, noteCode, items, onClose, onSaved }) {
         </div>
         <div className="flex justify-end gap-2">
           <button type="button" onClick={(e) => confirmClose(e, onClose)} className="btn-ghost">Đóng</button>
-          <button type="button" onClick={() => guard(save)} disabled={saving || !items.length} className="btn-primary"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu ghi chú"}</button>
+          <button type="button" onClick={() => guard(save)} disabled={saving || !items.length || !!bar} className="btn-primary disabled:opacity-60"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu ghi chú"}</button>
         </div>
       </div>
     </div>
@@ -242,7 +246,9 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
   const moneyPerm = fpermSecret("deliveries", "amounts");
   const showMoney = moneyPerm !== "hidden";
   const moneyEdit = moneyPerm === "edit";
-  const [editing, setEditing] = useState(!editId);
+  const mode = useEditMode(editId && `/deliveries/${editId}`, () => load()); // tạo mới = sửa ngay; mở sẵn = xem, bấm Sửa mới giữ khóa
+  const { editing } = mode;
+  const [savedStatus, setSavedStatus] = useState(null); // trạng thái lúc tải: chỉ gửi khi người dùng thật sự đổi
   const [f, setF] = useState({ customer_id: "", delivery_date: today(), status: "Bản nháp", note: "", paid_amount: "" });
   // dòng phiếu: theo đơn (có sales_order_item_id) hoặc tự do. Phiếu mới → có sẵn 1 dòng trống (đỡ bấm "Thêm dòng")
   const [rows, setRows] = useState(() => (editId || initialOrderId ? [] : [
@@ -316,8 +322,9 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
   };
 
   const load = useCallback(() => {
-    if (!editId) return;
-    api.get(editId).then(async (d) => {
+    if (!editId) return Promise.resolve();
+    return api.get(editId).then(async (d) => {
+      setSavedStatus(d.status);
       setF({ customer_id: d.customer_id, delivery_date: d.delivery_date?.slice(0, 10) || today(), status: d.status, note: d.note || "", paid_amount: d.paid_amount ?? "" });
       setSavedCustomer(d.customer_id);
       const its = d.items || [];
@@ -332,7 +339,7 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
       })));
       setSeq(its.length + 1);
       if (d.status === "Bản nháp" && d.customer_id) await loadCands(d.customer_id);
-    }).catch((e) => toast.error("Lỗi tải phiếu: " + e.message));
+    }).catch((e) => { toast.error("Lỗi tải phiếu: " + e.message); return false; });
   }, [editId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
 
@@ -447,9 +454,10 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
     const warnPrice = (r) => { if (r?.warnings?.length) toast(`⚠ Đơn giá khác đơn hàng:\n${r.warnings.join("\n")}`, { duration: 8000 }); };
     try {
       if (editId) {
+        if (body.status === savedStatus) delete body.status; // không đổi thì không gửi: thanh toán có thể vừa tự cập nhật
         warnPrice(await api.update(editId, body));
         toast.success("Đã lưu thành công");
-        setEditing(false); load(); // ở lại màn chi tiết
+        mode.stop(); // ở lại màn chi tiết
       } else {
         const created = await api.create(body); warnPrice(created);
         toast.success("Đã lưu thành công"); onSaved(created?.id); // tạo mới → ở lại màn chi tiết của bản ghi vừa tạo
@@ -478,18 +486,21 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
           {!isDraft && f.status !== "Đã hủy" && can("deliveries", "edit") &&
             <button type="button" onClick={() => setEditingNotes(true)} className="btn-ghost"><FileText size={16} /> Sửa ghi chú dòng</button>}
           <button onClick={() => onPrint?.(editId)} className="btn-ghost"><Printer size={16} /> In phiếu</button>
-          {can("deliveries", "edit") && <button onClick={() => setEditing(true)} className="btn-ghost"><Pencil size={16} /> Sửa</button>}
+          {can("deliveries", "edit") && <EditButton mode={mode} />}
           {can("deliveries", "delete") && ["Bản nháp", "Đã hủy"].includes(f.status) &&<button onClick={del} className="btn-ghost" style={{ color: "#e11d48" }}><Trash2 size={16} /> Xóa</button>}
         </>) : (<>
-          {editId && <button onClick={() => { setEditing(false); load(); }} className="btn-ghost">Hủy</button>}
-          <button onClick={() => guard(save)} disabled={blockedNew || saving} className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
+          {editId && <button onClick={mode.stop} disabled={saving} className="btn-ghost">Hủy</button>}
+          <button onClick={() => guard(save)} disabled={blockedNew || saving || !mode.canSave} className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
             title={blockedNew ? "Khách nợ vượt hạn mức" : undefined}><Save size={16} /> {saving ? "Đang lưu…" : "Lưu phiếu"}</button>
         </>)} />
 
       {returning && <ReturnModal id={editId} noteCode={noteCode} lookups={lookups}
         onClose={() => setReturning(false)} onSaved={() => { setReturning(false); load(); }} />}
-      {editingNotes && <ItemNotesModal id={editId} noteCode={noteCode} items={savedItems}
-        onClose={() => setEditingNotes(false)} onSaved={() => { setEditingNotes(false); load(); }} />}
+      {editingNotes && <LockedEdit base={`/deliveries/${editId}`} title={`Sửa ghi chú dòng — phiếu giao ${noteCode}`} fetchFresh={() => api.get(editId)} onClose={() => setEditingNotes(false)}>
+        {(d, bar) => <ItemNotesModal id={editId} noteCode={noteCode} items={d.items || []} bar={bar}
+          onClose={() => setEditingNotes(false)} onSaved={() => { setEditingNotes(false); load(); }} />}
+      </LockedEdit>}
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
 
       {isDraft && <DebtBanner info={debtInfo} context="delivery" />}
       {isDraft && debtErr && (
@@ -512,10 +523,10 @@ function DeliveryForm({ lookups, editId, initialOrderId, onBack, onSaved, onPrin
               />
             </Field>
             <Field label="Trạng thái">
-              <select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}>
+              <Select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}>
                 <option value={f.status}>{f.status}{["Bản nháp", "Giao hàng"].includes(f.status) ? " (hệ thống)" : ""}</option>
                 {(DN_TRANSITIONS[f.status] || []).map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
+              </Select>
             </Field>
             {/* Ngày giao chốt = ngày bấm "Giao hàng" → sau đó khóa; không chọn ngày tương lai */}
             <Field label="Ngày giao"><DateInput className={inputCls} value={f.delivery_date} max={today()} disabled={!isDraft}

@@ -6,7 +6,7 @@ async function lsxProgressByItems(conn, itemIds) {
   const ids = [...new Set((itemIds || []).filter(Boolean))];
   if (!ids.length) return map;
   const { rows } = await conn.query(`
-    SELECT po.sales_order_item_id, po.id, po.order_code, po.quantity, po.unit, po.status,
+    SELECT po.sales_order_item_id, po.id, po.order_code, po.quantity, po.unit, po.status, po.created_at,
            COALESCE(SUM(t.quantity) FILTER (WHERE t.stage = 'Thổi'), 0) AS blow_plan,
            COALESCE(SUM(COALESCE(t.actual_qty, t.quantity)) FILTER (WHERE t.stage = 'Thổi' AND t.status = 'Hoàn thành'), 0) AS blow_done,
            COALESCE(SUM(t.quantity) FILTER (WHERE t.stage = 'Cắt'), 0) AS cut_plan,

@@ -42,7 +42,7 @@ app.use(cors({
     cb(new Error(`CORS: Origin "${origin}" không được phép`));
   },
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Kiosk-Token', 'X-Client-Time', 'X-Edit-Lock'], // [HR-G2] + 2 header kiosk; X-Edit-Lock: khóa sửa lệnh SX
   credentials: true,
 }));
 

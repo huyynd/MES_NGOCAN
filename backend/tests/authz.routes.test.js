@@ -24,7 +24,20 @@ const PUBLIC_ROUTES = new Set([
   // vì đây là cửa duy nhất để tài khoản đang bị bắt đổi mật khẩu (S1-26) thoát ra. Vẫn an toàn:
   // controller đòi đúng mật khẩu HIỆN TẠI và chỉ sửa được chính req.userId, không sửa được của ai khác.
   'POST /api/auth/change-password',
+  // Cân cuộn Thổi (2026-12-16): bộ chuyển cân không có tài khoản người dùng. Xác thực bằng khóa thiết bị
+  // riêng từng trạm (X-Scale-Key, lưu băm) — sai khóa → 401, xem tests/scale.ingest.api.test.js.
+  'POST /api/scale-ingest/:code',
+  // Tablet chấm công xin đăng ký: chưa có tài khoản nào. Chỉ tạo YÊU CẦU chờ người có quyền duyệt trên web; nhận khóa phải có mã bí mật.
+  'POST /api/kiosk/register',
+  'POST /api/kiosk/register/claim',
+  // Đánh dấu đã đọc thông báo CỦA CHÍNH MÌNH (WHERE user_id = người đăng nhập), không chạm dữ liệu của ai khác.
+  'POST /api/notifications/:id/read',
+  'POST /api/notifications/read-all',
 ]);
+
+// Cửa của THIẾT BỊ (tablet chấm công, máy chung của tổ): dùng khóa / phiên riêng, KHÔNG nhận tài khoản đăng nhập.
+// Không miễn kiểm: tài khoản không có quyền gọi vào phải bị 401.
+const DEVICE_ROUTES = [/^POST \/api\/kiosk\/(consent|identify|identify-account|punch)$/, /^(POST|PUT) \/api\/station\/(close|identify|tasks\/.*)$/];
 
 /** Mount path của một layer router (Express 4 giữ ở regexp). */
 function mountOf(layer) {
@@ -93,7 +106,7 @@ test('MỌI route ghi đều trả 403 cho tài khoản không có quyền', asy
     let r;
     try { r = await api(srv.base, nobody.token, method, path, bodyFor(key)); }
     catch (e) { r = { status: 'LỖI', body: { message: e.message } }; }
-    if (r.status !== 403) bad.push(`${key} → ${r.status} ${String(r.body && r.body.message).slice(0, 80)}`);
+    if (r.status !== (DEVICE_ROUTES.some((x) => x.test(key)) ? 401 : 403)) bad.push(`${key} → ${r.status} ${String(r.body && r.body.message).slice(0, 80)}`);
   }
   assert.deepEqual(bad, [],
     'Route ghi sau đây KHÔNG trả 403 cho người không có quyền.\n'

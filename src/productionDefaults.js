@@ -12,6 +12,9 @@ export const EMPLOYEE_UNITS = [...FACTORIES, "Quản lý"]; // "Quản lý" ch�
 // Nhà máy mặc định của công đoạn
 export const stageFactory = (stage) => (stage === "Cắt" ? FACTORIES[1] : FACTORIES[0]);
 
+// Công nhân giao được cho 1 công đoạn: người của tổ công đoạn đó + người chưa xếp tổ (lookups.employees[].stage = công đoạn của tổ).
+export const workersForStage = (emps, stage, keepId) => (emps || []).filter((e) => !e.stage || e.stage === stage || (keepId && e.id === keepId));
+
 // P-10: máy dùng được cho 1 công đoạn — nhà máy hoặc loại máy CHỨA tên công đoạn (vd "Thổi" ↔ "Nhà máy thổi").
 // Không gắn cứng tên nhà máy; không có máy nào khớp thì trả hết để người dùng tự chọn.
 export const machinesForStage = (machines, stage) => {

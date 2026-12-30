@@ -4,7 +4,9 @@ import { RotateCcw, Plus, Trash2, Pencil, Save, Upload, Download, FileDown } fro
 import * as XLSX from "xlsx";
 import { resource, customerOrders, machineOrders, nextCode } from "../../mesApi.js";
 import { usePerm } from "../../perm.jsx";
-import { ListHeader, DataTable, PageHeader, Section, useSaving } from "../../components.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
+import { ListHeader, DataTable, PageHeader, Section, useSaving, Select } from "../../components.jsx";
 import {  inputCls, statusClass, fmt, fmtDate , toast } from "../../ui.js";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
@@ -22,11 +24,9 @@ const Field = ({ label, required, children }) => (
 /* ---- Trang thêm/sửa tổng quát ---- */
 function RecordForm({ cfg, record, onBack, onSaved, onOpenOrder, onOpenProductionOrder }) {
   const isEdit = !!record?.id;
-  const [f, setF] = useState(() => {
-    const init = {};
-    cfg.fields.forEach((fl) => { init[fl.key] = record?.[fl.key] ?? fl.default ?? ""; });
-    return init;
-  });
+  const { can } = usePerm();
+  const toForm = (r) => Object.fromEntries(cfg.fields.map((fl) => [fl.key, r?.[fl.key] ?? fl.default ?? ""]));
+  const [f, setF] = useState(() => toForm(record));
   // Trường có resetOn: "x" bị xóa khi đổi trường x (vd đổi Kho → xóa Khu vực cũ)
   const set = (k, v) => setF((s) => {
     const n = { ...s, [k]: v };
@@ -34,6 +34,12 @@ function RecordForm({ cfg, record, onBack, onSaved, onOpenOrder, onOpenProductio
     return n;
   });
   const api = resource(cfg.resource);
+  // Mở ra là xem, bấm Sửa mới giữ khóa và tải bản mới nhất (docs/specs/khoa-sua-dung-chung.md)
+  const load = async () => {
+    try { setF(toForm({ ...record, ...(await api.get(record.id)) })); return true; }
+    catch (e) { toast.error("Lỗi tải dữ liệu: " + e.message); return false; }
+  };
+  const mode = useEditMode(isEdit && `/${cfg.resource}/${record.id}`, load);
 
   // Mã: hiện mã thật khi sửa, mã dự kiến khi thêm mới
   const codeKey = cfg.columns[0]?.key;
@@ -61,7 +67,7 @@ function RecordForm({ cfg, record, onBack, onSaved, onOpenOrder, onOpenProductio
     try {
       if (isEdit) {
         await api.update(record.id, f);
-        toast.success("Đã lưu thành công"); // ở lại màn chi tiết, không thoát ra list
+        toast.success("Đã lưu thành công"); mode.stop(); // ở lại màn chi tiết, không thoát ra list
       } else {
         const created = await api.create(f);
         toast.success("Đã lưu thành công"); onSaved(created); // tạo mới → ở lại màn chi tiết của bản ghi vừa tạo
@@ -71,8 +77,13 @@ function RecordForm({ cfg, record, onBack, onSaved, onOpenOrder, onOpenProductio
 
   return (
     <div className="space-y-5">
-      <PageHeader title={`${isEdit ? "Sửa" : "Thêm"} ${cfg.title.toLowerCase()}`} onBack={onBack}
-        actions={<button onClick={() => guard(save)} disabled={saving} className="btn-primary"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu"}</button>} />
+      <PageHeader title={`${!isEdit ? "Thêm" : mode.editing ? "Sửa" : "Chi tiết"} ${cfg.title.toLowerCase()}`} onBack={onBack}
+        actions={!mode.editing ? can("md_" + cfg.resource, "edit") && <EditButton mode={mode} /> : <>
+          {isEdit && <button onClick={mode.stop} disabled={saving} className="btn-ghost">Hủy</button>}
+          <button onClick={() => guard(save)} disabled={saving || !mode.canSave} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu"}</button>
+        </>} />
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
+      <fieldset disabled={!mode.editing} className="space-y-5">
       {(() => {
         const groups = {};
         const defaultGroup = cfg.fields.some(f => f.group === "Thông tin chung") ? "Thông tin chung" : "Thông tin";
@@ -107,13 +118,13 @@ function RecordForm({ cfg, record, onBack, onSaved, onOpenOrder, onOpenProductio
                           <span className="text-sm font-medium text-slate-700">{fl.checkboxLabel || fl.label}</span>
                         </label>
                       ) : fl.type === "select" ? (
-                        <select className={inputCls} value={f[fl.key] ?? ""} onChange={(e) => set(fl.key, e.target.value)}>
+                        <Select className={inputCls} value={f[fl.key] ?? ""} onChange={(e) => set(fl.key, e.target.value)}>
                           <option value="">-- Chọn --</option>
                           {(typeof fl.options === 'function' ? fl.options(f) : fl.options).map((o) =>
                             typeof o === "string"
                               ? <option key={o} value={o}>{o}</option>
                               : <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
+                        </Select>
                       ) : (
                         <input type={fl.type || "text"} className={inputCls} value={f[fl.key] ?? ""}
                           onChange={(e) => set(fl.key, e.target.value)} placeholder={fl.placeholder || ""} />
@@ -126,6 +137,7 @@ function RecordForm({ cfg, record, onBack, onSaved, onOpenOrder, onOpenProductio
           </Section>
         ));
       })()}
+      </fieldset>
 
       {showOrders && (
         <Section title={`Đơn hàng đã mua (${orders.length})`}>

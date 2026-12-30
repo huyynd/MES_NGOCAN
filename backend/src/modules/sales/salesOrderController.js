@@ -5,6 +5,10 @@ const { buildSpecKey, legacyAttrs, specsFromBody } = require('../../core/lib/spe
 const { upUnit } = require('../../core/lib/units');
 const { guardDelete, findDependent } = require('../../core/lib/deleteGuard');
 const { lsxProgressByItems } = require('../../core/lib/lsxProgress');
+const { gateErrorResponse } = require('../../core/lib/gateError');
+const { assertFree: assertProductionFree } = require('../../core/lib/orderLock');
+const { orderLock } = require('./salesLocks');
+const { lockErrorResponse } = require('../../core/lib/editLock');
 
 // Trạng thái hợp lệ (khớp CHECK sales_orders_status_check) — chặn status rác → 500
 const ORDER_STATUSES = ['Mới', 'Đang sản xuất', 'Hoàn thành sản xuất', 'Chuyển hàng 1 phần', 'Đang vận chuyển',
@@ -159,7 +163,7 @@ function itemsError(items) {
 }
 
 // UPSERT dòng hàng: giữ id cũ (không xóa-tạo lại) để bảo toàn ngày thực tế + liên kết lệnh SX.
-async function saveItems(client, orderId, items) {
+async function saveItems(client, req, orderId, items) {
   const list = (Array.isArray(items) ? items : []).filter((x) => x && x.product_id && x.quantity);
   const keepIds = list.filter((x) => x.id).map((x) => x.id);
   // Xóa các dòng bị bỏ khỏi form (dòng còn giữ thì cập nhật)
@@ -183,12 +187,14 @@ async function saveItems(client, orderId, items) {
          WHERE id=$17 AND sales_order_id=$18`, [...base, it.id, orderId]);
       // LSX kế thừa thông số từ dòng đơn: lệnh CHƯA nhập kho đi theo thông số mới
       // (lệnh đã nhập kho giữ nguyên — đổi giữa chừng sẽ lệch tồn, xem L57 ở productionController).
-      await client.query(
+      const hit = await client.query(
         `UPDATE production_orders SET specs=$1::jsonb, spec_key=$2, attr_size=$3, attr_thickness=$4, attr_color=$5,
            group_key = product_id::text || '||' || $2
          WHERE sales_order_item_id=$6 AND is_deleted=FALSE AND COALESCE(posted_qty,0)=0
-           AND status NOT IN ('Hoàn thành','Đã hủy') AND spec_key IS DISTINCT FROM $2`,
+           AND status NOT IN ('Hoàn thành','Đã hủy') AND spec_key IS DISTINCT FROM $2 RETURNING id, order_code`,
         [JSON.stringify(specs), buildSpecKey(specs), a.size, a.thickness, a.color, it.id]);
+      // Lệnh đang có người sửa: báo và hủy cả lần lưu đơn, tránh hai bên đè thông số của nhau
+      for (const po of hit.rows) await assertProductionFree(client, req, po.id, `lệnh ${po.order_code} của đơn này`);
     } else {
       await client.query(
         `INSERT INTO sales_order_items
@@ -216,7 +222,7 @@ exports.create = async (req, res) => {
       // Đơn mới LUÔN "Mới" (bỏ qua b.status) — các trạng thái sau đi theo sản xuất / giao hàng
       [b.customer_id, b.order_date || new Date(), b.due_date || null, 'Mới', b.note || null, b.material_type || null, b.priority || 'Trung bình', JSON.stringify(b.mix_ratio || []),
        b.has_vat !== false]); // mặc định CÓ VAT (như trước); chỉ false khi bỏ tick
-    await saveItems(client, rows[0].id, b.items);
+    await saveItems(client, req, rows[0].id, b.items);
     await client.query('COMMIT');
     res.status(201).json(rows[0]);
   } catch (err) { await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: 'Lỗi khi tạo đơn hàng' }); }
@@ -278,10 +284,10 @@ exports.update = async (req, res) => {
       const r = await client.query(`UPDATE sales_orders SET ${cols.join(', ')} WHERE id = $${i} AND is_deleted = FALSE RETURNING id`, [...vals, req.params.id]);
       if (!r.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy đơn hàng' }); }
     }
-    if (b.items !== undefined) await saveItems(client, req.params.id, b.items);
+    if (b.items !== undefined) await saveItems(client, req, req.params.id, b.items);
     await client.query('COMMIT');
     res.json({ message: 'Đã cập nhật đơn hàng' });
-  } catch (err) { await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: 'Lỗi khi cập nhật' }); }
+  } catch (err) { await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: 'Lỗi khi cập nhật' }); }
   finally { client.release(); }
 };
 
@@ -380,6 +386,7 @@ exports.close = async (req, res) => {
       `SELECT id, order_code, status, close_reason FROM sales_orders
         WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [req.params.id])).rows[0];
     if (!so) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy đơn hàng' }); }
+    await orderLock.assertFree(client, req, so.id, `đơn ${so.order_code}`); // đang có người sửa đơn này → chờ, hoặc Admin mở khóa
     if (so.close_reason) {
       await client.query('ROLLBACK');
       return res.status(400).json({ message: `Đơn ${so.order_code} đã đóng — "Hủy hoàn thành" đơn trước nếu muốn đóng lại.` });
@@ -429,7 +436,7 @@ exports.close = async (req, res) => {
     });
   } catch (err) {
     await client.query('ROLLBACK');
-    if (closeWindowErrorResponse(res, err)) return; // cùng lối stockErrorResponse
+    if (closeWindowErrorResponse(res, err) || lockErrorResponse(res, err)) return; // cùng lối stockErrorResponse
     console.error(err); res.status(500).json({ message: 'Lỗi khi đóng đơn hàng' });
   } finally { client.release(); }
 };
@@ -478,6 +485,7 @@ exports.reopen = async (req, res) => {
       `SELECT id, order_code, status, close_reason, close_note, closed_at, closed_by_name FROM sales_orders
         WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [req.params.id])).rows[0];
     if (!so) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy đơn hàng' }); }
+    await orderLock.assertFree(client, req, so.id, `đơn ${so.order_code}`);
     // close_reason IS NULL = chưa đóng thủ công (đơn tự "Hoàn thành" theo giao hàng không ghi cột này).
     if (!so.close_reason) {
       await client.query('ROLLBACK');
@@ -526,6 +534,7 @@ exports.reopen = async (req, res) => {
     res.json({ message: `Đã hủy hoàn thành đơn ${after.order_code}.`, ...after, close_reason: null, closed_at: null });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (lockErrorResponse(res, err)) return;
     console.error(err); res.status(500).json({ message: 'Lỗi khi hủy hoàn thành đơn hàng' });
   } finally { client.release(); }
 };

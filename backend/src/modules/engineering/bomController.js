@@ -3,6 +3,8 @@ const db = require('../../core/db');
 const { upUnit } = require('../../core/lib/units');
 const { guardDelete } = require('../../core/lib/deleteGuard');
 const { syncLinkedBom } = require('../../core/lib/bomSync');
+const { lockErrorResponse } = require('../../core/lib/editLock');
+const { processLock } = require('./engineeringLocks');
 const { clientMessage } = require('../../core/lib/validate');
 
 exports.list = async (req, res) => {
@@ -82,6 +84,8 @@ exports.update = async (req, res) => {
     const effPid = b.process_id !== undefined ? (b.process_id || null) : (cur.process_id || null);
 
     await client.query('BEGIN');
+    // Đổi quy trình gắn kèm: màn sửa quy trình cũng lưu liên kết này → quy trình đang có người sửa thì dừng
+    if (effPid !== (cur.process_id || null)) for (const pid of [cur.process_id, effPid].filter(Boolean)) await processLock.assertFree(client, req, pid, 'quy trình gắn với định mức này');
     const fields = ['product_id','name','bom_type','output_quantity','output_unit','status','note','process_id'];
     const cols = [], vals = []; let i = 1;
     for (const f of fields) if (b[f] !== undefined) { cols.push(`${f} = $${i++}`); vals.push(f === 'output_unit' ? upUnit(b[f]) : (b[f] === '' ? null : b[f])); }
@@ -94,7 +98,7 @@ exports.update = async (req, res) => {
     else if (b.lines !== undefined) await saveLines(client, req.params.id, b.lines);
     await client.query('COMMIT');
     res.json({ message: 'Đã cập nhật định mức' });
-  } catch (err) { await client.query('ROLLBACK'); console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi cập nhật') }); }
+  } catch (err) { await client.query('ROLLBACK'); if (lockErrorResponse(res, err)) return; console.error(err); res.status(500).json({ message: clientMessage(err, 'Lỗi khi cập nhật') }); }
   finally { client.release(); }
 };
 

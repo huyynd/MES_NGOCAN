@@ -1,9 +1,10 @@
 // P2-13: tách từ MesApp.jsx (chuyển nguyên khối, không đổi logic).
 import { useState } from "react";
 import { useLocation, NavLink } from "react-router-dom";
-import { LayoutDashboard, Package, ShoppingCart, Warehouse, Search, Trash2, Upload, Download, RotateCcw, ArrowLeft, Activity, Factory, Settings, ClipboardList, FlaskConical, ChevronDown, Users, Wrench, MapPin, Clock, CalendarDays, QrCode, ScanLine, Shield, ShieldCheck, UserCog, LogOut, GitBranch, Hammer, FileText, Layers, Menu, Recycle, Wallet, Scale } from "lucide-react";
+import { LayoutDashboard, Package, ShoppingCart, Warehouse, Search, Trash2, Upload, Download, RotateCcw, ArrowLeft, Activity, Factory, Settings, ClipboardList, FlaskConical, ChevronDown, Users, Wrench, MapPin, Clock, CalendarDays, QrCode, ScanLine, Shield, ShieldCheck, UserCog, LogOut, GitBranch, Hammer, FileText, Layers, Menu, Recycle, Wallet, Scale, Check, Table2 } from "lucide-react";
 import { useAppSettings } from "../appSettings.js";
 import { Logo } from "../components.jsx";
+import NotificationBell from "../modules/hr/NotificationBell.jsx";
 import { extMenuItems } from "../extensions/registry.jsx";
 
 /* ============================== SIDEBAR ============================== */
@@ -36,6 +37,7 @@ export function Sidebar({ user, onLogout, collapsed, onToggle, mobileMenuOpen, o
         { key: "production", label: "Lệnh sản xuất", icon: Factory, path: "/production" },
         { key: "orderstatus", label: "Lệnh theo trạng thái", icon: Layers, perm: "orderstatus", path: "/orderstatus" },
         { key: "execution", label: "Thực thi sản xuất", icon: Hammer, path: "/execution" },
+        { key: "scale", label: "Cân cuộn", icon: Scale, perm: "production", path: "/scale" },
         { key: "prod_output", label: "Sản lượng", icon: Activity, path: "/production/output" },
         { key: "qrlabels", label: "In tem xuất xứ", icon: QrCode, path: "/qrlabels" },
       ]
@@ -71,6 +73,21 @@ export function Sidebar({ user, onLogout, collapsed, onToggle, mobileMenuOpen, o
         { key: "reports", label: "Báo cáo KPI", icon: Activity, path: "/reports" },
         { key: "rep_inv", label: "Báo cáo kho", icon: Warehouse, path: "/reports/inventory" },
         { key: "rep_employee", label: "Hiệu suất nhân viên", icon: Users, path: "/reports/employees" },
+      ]
+    },
+    // [HR-G1] Chấm công — 2026-10-22, CHƯA PHÁT HÀNH
+    {
+      key: "grp_hr", label: "Chấm công & Nghỉ phép", icon: Clock,
+      children: [
+        { key: "hr_inbox", label: "Cần xử lý", icon: Check, path: "/hr/inbox", perm: "hr_attendance" }, // [HR-G3]
+        { key: "hr_leave_list", label: "Đơn nghỉ", icon: FileText, path: "/hr/leave", perm: "hr_leave" }, // [HR-G4]
+        { key: "hr_leave_balances", label: "Số dư phép", icon: Layers, path: "/hr/leave-balances", perm: "hr_leave" }, // [HR-G4]
+        { key: "hr_timesheet", label: "Bảng công tháng", icon: Table2, path: "/hr/timesheet", perm: "hr_attendance" }, // [HR-G5]
+        { key: "hr_days", label: "Ngày công", icon: CalendarDays, path: "/hr/days", perm: "hr_attendance" }, // [HR-G3]
+        { key: "hr_shifts_plan", label: "Phân ca", icon: Clock, path: "/hr/shift-plan", perm: "hr_attendance" }, // [HR-G3]
+        { key: "hr_punches", label: "Lịch sử chấm công", icon: ClipboardList, path: "/hr/punches", perm: "hr_attendance" }, // [HR-G2]
+        { key: "hr_units", label: "Đơn vị sản xuất", icon: Users, path: "/hr/units", perm: "hr_config" }, // tổ · tổ trưởng · nhân viên · ca
+        { key: "hr_config", label: "Cấu hình chấm công", icon: Settings, path: "/hr/config", perm: "hr_config" },
       ]
     },
     {
@@ -215,11 +232,12 @@ export function Sidebar({ user, onLogout, collapsed, onToggle, mobileMenuOpen, o
               {(user?.full_name || user?.username || "?").charAt(0).toUpperCase()}
             </div>
             {!collapsed && (
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-slate-800 truncate">{user?.full_name || user?.username}</div>
                 <div className="text-[11px] text-slate-400 truncate">{user?.role_name || (user?.is_admin ? "Quản trị" : "—")}</div>
               </div>
             )}
+            {!collapsed && <NotificationBell />}{/* [HR-G4] chuông thông báo */}
           </div>
           <button onClick={onLogout} className={`flex items-center justify-center gap-2 rounded-lg text-sm text-slate-500 hover:bg-rose-50 hover:text-rose-600 transition ${collapsed ? "w-10 h-10 p-0" : "w-full px-3 py-2"}`} title={collapsed ? "Đăng xuất" : undefined}>
             <LogOut size={16} className="shrink-0" /> {!collapsed && "Đăng xuất"}

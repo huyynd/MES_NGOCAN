@@ -109,7 +109,13 @@ test('MỌI route sau requireAuth đều trả 403 PASSWORD_CHANGE_REQUIRED khi 
   // Tự đọc bảng route của Express → thêm route mới mà quên chốt là ĐỎ ngay (như authz.routes.test.js).
   const EXEMPT = new Set([
     'POST /api/auth/login', 'GET /api/auth/me', 'POST /api/auth/logout', `POST ${CHANGE}`,
+    // Cân cuộn Thổi: cửa của bộ chuyển cân, đứng TRƯỚC requireAuth, xác thực bằng khóa thiết bị — không có tài khoản người.
+    'POST /api/scale-ingest/:code',
+    // Tablet chấm công xin đăng ký + ảnh / tệp mở bằng link ký có hạn: cũng đứng trước requireAuth, không có tài khoản người.
+    'POST /api/kiosk/register', 'POST /api/kiosk/register/claim', 'GET /api/hr/photos/raw/:id', 'GET /api/hr/leave-attachments/raw/:id',
   ]);
+  // Cửa của thiết bị (khóa tablet, phiên máy chung): phiên đăng nhập của người bị bắt đổi mật khẩu không dùng được → 401.
+  const DEVICE = /\/api\/(kiosk\/|station\/(?!open$))/;
   const routes = allRoutes().filter(([m, p]) => p.startsWith('/api/') && !EXEMPT.has(`${m} ${p}`));
   assert.ok(routes.length > 50, `phải quét được nhiều route, chỉ thấy ${routes.length}`);
 
@@ -118,6 +124,7 @@ test('MỌI route sau requireAuth đều trả 403 PASSWORD_CHANGE_REQUIRED khi 
     // Thay tham số :id bằng uuid hợp lệ — chốt chặn phải xảy ra TRƯỚC khi chạm nghiệp vụ.
     const url = path.replace(/:[A-Za-z_]+/g, DUMMY);
     const r = await api(srv.base, token, method, url, method === 'GET' ? undefined : {});
+    if (DEVICE.test(path)) { if (r.status !== 401) bad.push(`${method} ${path} → ${r.status}`); continue; }
     if (r.status !== 403 || r.body?.code !== 'PASSWORD_CHANGE_REQUIRED') {
       bad.push(`${method} ${path} → ${r.status} ${JSON.stringify(r.body)}`);
     }

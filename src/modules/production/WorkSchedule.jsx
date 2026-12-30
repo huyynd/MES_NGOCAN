@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useAppSettings } from "../../appSettings.js";
 import { ChevronLeft, ChevronRight, RotateCcw, Pencil, Check, X } from "lucide-react";
-import { ListHeader, useSaving } from "../../components.jsx";
+import { ListHeader, useSaving, Select } from "../../components.jsx";
 import { workSchedules } from "../../mesApi.js";
 import {  inputCls , toast } from "../../ui.js";
 import { usePerm } from "../../perm.jsx";
+import ConflictNotice, { shiftConflictText, toastSaved } from "../../ConflictNotice.jsx";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
 const d = (ymd) => new Date(ymd + "T00:00:00");
@@ -24,6 +25,7 @@ export default function WorkScheduleModule({ lookups }) {
   const [map, setMap] = useState({}); // `${emp}|${date}` -> shift_id
   const [isEditing, setIsEditing] = useState(false);
   const [pendingChanges, setPendingChanges] = useState({});
+  const [conflicts, setConflicts] = useState([]); // ô chưa lưu vì người khác vừa đổi
   const pendingRef = React.useRef(pendingChanges); pendingRef.current = pendingChanges;
   const pendingCount = Object.keys(pendingChanges).length;
   const [saving, guard] = useSaving();
@@ -57,8 +59,9 @@ Chuyển tuần?`))) return;
   useEffect(() => { load(); }, [load]);
 
   const handleChange = (employee_id, work_date, shift_id) => {
+    const seen = map[`${employee_id}|${work_date}`]?.shift_id || null; // ca đang thấy lúc tải; đổi lần 2 thì giữ giá trị đầu
     setMap((m) => ({ ...m, [`${employee_id}|${work_date}`]: { ...m[`${employee_id}|${work_date}`], shift_id: shift_id || undefined } }));
-    setPendingChanges((p) => ({ ...p, [`${employee_id}|${work_date}`]: { employee_id, work_date, shift_id: shift_id || null } }));
+    setPendingChanges((p) => ({ ...p, [`${employee_id}|${work_date}`]: { employee_id, work_date, shift_id: shift_id || null, seen: p[`${employee_id}|${work_date}`] ? p[`${employee_id}|${work_date}`].seen : seen } }));
   };
 
   const handleSave = async () => {
@@ -69,8 +72,10 @@ Chuyển tuần?`))) return;
     }
     const toastId = toast.loading("Đang lưu lịch làm việc…");
     try {
-      await workSchedules.bulkUpsert(changes);
-      toast.success("Đã lưu lịch làm việc", { id: toastId });
+      const r = await workSchedules.bulkUpsert(changes);
+      setConflicts(r.conflicts);
+      toastSaved(changes.length, r.conflicts, "Đã lưu lịch làm việc", { id: toastId });
+      pendingRef.current = {}; // load() ngay dưới phải hiện giá trị mới nhất, không vẽ lại ô vừa gửi
       setPendingChanges({});
       setIsEditing(false);
       load();
@@ -141,6 +146,8 @@ Chuyển tuần?`))) return;
         ))}
       </>} />
 
+      <ConflictNotice lines={conflicts.map(shiftConflictText("trống"))} onClose={() => setConflicts([])} />
+
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
         <table className="w-full text-sm border-collapse">
           <thead className="bg-slate-50">
@@ -176,12 +183,12 @@ Chuyển tuần?`))) return;
 
                       return (
                         <td key={dy} className="px-1.5 py-1.5 border-r border-slate-100">
-                          <select value={val} onChange={(ev) => handleChange(e.id, dy, ev.target.value)}
+                          <Select value={val} onChange={(ev) => handleChange(e.id, dy, ev.target.value)}
                             disabled={!isEditing || isLocked}
                             className={`${inputCls} px-1.5 py-1 text-xs ${val ? "bg-blue-50 border-blue-200 text-blue-700 font-medium" : "text-slate-400"} ${(!isEditing || isLocked) ? "opacity-60 cursor-not-allowed bg-slate-100" : ""}`}>
                             <option value="">—</option>
                             {shiftList.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                          </select>
+                          </Select>
                         </td>
                       );
                     })}

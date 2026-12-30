@@ -1,6 +1,7 @@
 // backend/controllers/workScheduleController.js — Lịch làm việc (nhân viên × ngày → ca)
 const db = require('../../core/db');
 const { dbInputMessage } = require('../../core/lib/validate');
+const { lockGrid, isStale } = require('../../core/lib/cellConflict');
 
 // GET /api/work-schedules?from=&to=
 exports.list = async (req, res) => {
@@ -53,16 +54,17 @@ exports.upsert = async (req, res) => {
       return res.json({ message: 'Đã xóa ca' });
     }
     const { rows } = await db.query(`
-      INSERT INTO work_schedules (employee_id, work_date, shift_id, note)
-      VALUES ($1,$2,$3,$4)
+      INSERT INTO work_schedules (employee_id, work_date, shift_id, note, updated_by)
+      VALUES ($1,$2,$3,$4,$5)
       ON CONFLICT (employee_id, work_date)
-      DO UPDATE SET shift_id = EXCLUDED.shift_id, note = EXCLUDED.note, updated_at = now()
-      RETURNING *`, [employee_id, work_date, shift_id, note || null]);
+      DO UPDATE SET shift_id = EXCLUDED.shift_id, note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()
+      RETURNING *`, [employee_id, work_date, shift_id, note || null, req.user.id]);
     res.json(rows[0]);
   } catch (err) { console.error(err); res.status(500).json({ message: 'Lỗi khi lưu lịch làm việc' }); }
 };
 
-// PUT /api/work-schedules/bulk — cập nhật nhiều ca làm việc cùng lúc
+// PUT /api/work-schedules/bulk — cập nhật nhiều ca làm việc cùng lúc.
+// Mỗi ô kèm `seen` (ca đang thấy lúc tải): ô vừa bị người khác đổi thì giữ nguyên, trả ở `conflicts`; ô khác vẫn lưu.
 exports.bulkUpsert = async (req, res) => {
   const client = await db.pool.connect();
   try {
@@ -70,11 +72,13 @@ exports.bulkUpsert = async (req, res) => {
     if (!Array.isArray(data)) return res.status(400).json({ message: 'Dữ liệu không hợp lệ' });
 
     await client.query('BEGIN');
+    await lockGrid(client, 'work_schedules');
+    const conflicts = [];
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
     for (const item of data) {
-      const { employee_id, work_date, shift_id, note } = item;
+      const { employee_id, work_date, shift_id, note, seen } = item;
       if (!employee_id || !work_date) throw new Error('Thiếu nhân viên hoặc ngày');
 
       const wDate = new Date(work_date);
@@ -86,27 +90,35 @@ exports.bulkUpsert = async (req, res) => {
       }
 
       const { rows: existing } = await client.query(
-        `SELECT check_in_at, check_out_at FROM work_schedules WHERE employee_id = $1 AND work_date = $2`, 
+        `SELECT ws.check_in_at, ws.check_out_at, ws.shift_id, s.name AS shift_name, COALESCE(u.full_name, u.username) AS by
+           FROM work_schedules ws LEFT JOIN shifts s ON s.id = ws.shift_id LEFT JOIN users u ON u.id = ws.updated_by
+          WHERE ws.employee_id = $1 AND ws.work_date = $2`,
         [employee_id, work_date]
       );
       if (existing.length && (existing[0].check_in_at || existing[0].check_out_at)) {
         throw new Error(`Không thể thay đổi ca ngày ${work_date} vì đã có dữ liệu chấm công`);
       }
 
+      if (isStale(seen, existing[0]?.shift_id, shift_id)) {
+        const { rows: [e] } = await client.query('SELECT name FROM employees WHERE id = $1', [employee_id]);
+        conflicts.push({ employee_id, employee_name: e?.name || null, work_date, shift_name: existing[0]?.shift_name || null, by: existing[0]?.by || null });
+        continue;
+      }
+
       if (!shift_id) {
         await client.query(`DELETE FROM work_schedules WHERE employee_id = $1 AND work_date = $2`, [employee_id, work_date]);
       } else {
         await client.query(`
-          INSERT INTO work_schedules (employee_id, work_date, shift_id, note)
-          VALUES ($1,$2,$3,$4)
+          INSERT INTO work_schedules (employee_id, work_date, shift_id, note, updated_by)
+          VALUES ($1,$2,$3,$4,$5)
           ON CONFLICT (employee_id, work_date)
-          DO UPDATE SET shift_id = EXCLUDED.shift_id, note = EXCLUDED.note, updated_at = now()`, 
-          [employee_id, work_date, shift_id, note || null]);
+          DO UPDATE SET shift_id = EXCLUDED.shift_id, note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+          [employee_id, work_date, shift_id, note || null, req.user.id]);
       }
     }
     
     await client.query('COMMIT');
-    res.json({ message: 'Đã lưu lịch làm việc thành công' });
+    res.json({ message: 'Đã lưu lịch làm việc thành công', conflicts });
   } catch (err) { 
     await client.query('ROLLBACK');
     console.error(err); 

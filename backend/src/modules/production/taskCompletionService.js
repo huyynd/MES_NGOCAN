@@ -10,6 +10,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const { clientMessage } = require('../../core/lib/validate'); // 500: câu chung, không lộ chi tiết CSDL
 const { recomputeOrder } = require('./orderRecompute');
 const { postTaskStock } = require('./stockPostingService');
+const { assertStage, assertCanFinish } = require('../../core/lib/stageScope');
+const { assertFree } = require('../../core/lib/orderLock');
 const hooks = require('../../core/hooks');   // P2-08: điểm mở rộng — lõi KHÔNG require extensions/
 
 // POST /api/production-orders/:id/finish — "Kết thúc lệnh" (chỉ lệnh mới, đang SX): còn NVL chưa trả → 400 hướng dẫn trả NVL;
@@ -25,6 +27,7 @@ exports.finish = async (req, res) => {
     await client.query(`SELECT 1 FROM outbound_slips WHERE prod_order_id = $1 ORDER BY id FOR UPDATE`, [poId]);
     const po = (await client.query(`SELECT id, order_code, status, quantity, nvl_strict FROM production_orders WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, [poId])).rows[0];
     if (!po) return bail(404, { message: 'Không tìm thấy lệnh sản xuất' });
+    await assertFree(client, req, poId);
     if (!isNewFlow(po)) return bail(400, { message: `Lệnh ${po.order_code} theo cách cũ — "Kết thúc lệnh" chỉ dùng cho lệnh xuất NVL ngay.` });
     if (po.status !== 'Đang sản xuất') return bail(400, { message: `Lệnh ${po.order_code} đang "${po.status}" — chỉ kết thúc được lệnh Đang sản xuất.` });
     // Spec 10.8: còn dòng phân công đang chạy (RUN_TASK_STATUSES) → chặn, nêu rõ từng dòng
@@ -51,7 +54,7 @@ exports.finish = async (req, res) => {
     await client.query('COMMIT');
     res.json({ message: `Đã kết thúc lệnh ${po.order_code}.` });
   } catch (err) {
-    await client.query('ROLLBACK'); console.error(err);
+    await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err);
     res.status(500).json({ message: 'Lỗi khi kết thúc lệnh' });
   } finally { client.release(); }
 };
@@ -74,6 +77,7 @@ exports.completeTasks = async (req, res) => {
        WHERE po.id = $1 AND po.is_deleted = FALSE FOR UPDATE OF po`, [poId])).rows[0];
     if (!po) return bail(404, 'Không tìm thấy lệnh sản xuất');
     if (po.status === 'Đã hủy') return bail(400, 'Lệnh đã Hủy — không hoàn thành được.');
+    await assertFree(client, req, poId);
     await assertCanRecordOutput(client, po); // QT3
 
     const rawCodes = [...finishByCode.keys()];
@@ -81,6 +85,8 @@ exports.completeTasks = async (req, res) => {
       `SELECT * FROM production_tasks WHERE production_order_id = $1 AND task_code = ANY($2::text[]) FOR UPDATE`,
       [poId, rawCodes])).rows;
     const byCode = new Map(rows.map(r => [r.task_code, r]));
+    await assertStage(req, ...rows.map((r) => r.stage));
+    await assertCanFinish(req);
     // Ghi kho Thổi TRƯỚC Cắt (bất kể thứ tự client gửi): cuộn vừa thổi phải có trong BTP để Cắt cùng đợt trừ được.
     const stageRank = (c) => { const s = byCode.get(c)?.stage; return s === 'Thổi' ? 0 : s === 'Cắt' ? 2 : 1; };
     const codes = [...rawCodes].sort((a, b) => stageRank(a) - stageRank(b));
@@ -128,6 +134,7 @@ exports.reopenTask = async (req, res) => {
        JOIN products p ON p.id = po.product_id
        WHERE t.id = $1 FOR UPDATE OF t, po`, [taskId])).rows[0];
     if (!row) return bail(404, 'Không tìm thấy dòng phân công');
+    await assertFree(client, req, row.production_order_id);
     if (row.status !== 'Hoàn thành') return bail(400, 'Dòng chưa Hoàn thành — không cần hủy.');
     // Tiêu chí 15 (R5): đơn đã đóng thì phải "Hủy hoàn thành" ĐƠN trước — mở từ ngoài vào trong.
     // Cùng câu chặn với "Hủy hoàn thành" cấp lệnh (closingController._closedOrderBlock).
@@ -147,7 +154,7 @@ exports.reopenTask = async (req, res) => {
     await client.query('COMMIT');
     res.json({ message: 'Đã hủy hoàn thành dòng và hoàn kho.' });
   } catch (err) {
-    await client.query('ROLLBACK'); console.error(err); if (stockErrorResponse(res, err)) return;
+    await client.query('ROLLBACK'); if (gateErrorResponse(res, err)) return; console.error(err); if (stockErrorResponse(res, err)) return;
     res.status(400).json({ message: clientMessage(err, 'Lỗi khi hủy hoàn thành') });
   } finally { client.release(); }
 };

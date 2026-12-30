@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { RotateCcw, Plus, Pencil, Trash2, Save } from "lucide-react";
-import { ListHeader, DataTable, PageHeader, Section, useSaving } from "../../components.jsx";
+import { ListHeader, DataTable, PageHeader, Section, useSaving, Select } from "../../components.jsx";
 import { users, roles } from "../../mesApi.js";
+import { usePerm } from "../../perm.jsx";
+import EditLockBar, { EditButton } from "../../EditLockBar.jsx";
+import { useEditMode } from "../../useEditLock.js";
 import {  inputCls, statusClass , toast } from "../../ui.js";
 import { confirmDialog } from "../../confirmDialog.jsx";
 
@@ -11,21 +14,34 @@ const F = ({ label, required, children }) => (
 
 function UserForm({ record, roleList, teams, employees, onBack, onSaved }) {
   const isEdit = !!record?.id;
-  const [f, setF] = useState({ username: record?.username || "", password: "", full_name: record?.full_name || "", role_id: record?.role_id || "", status: record?.status || "Hoạt động", team: record?.team || "", linked_worker: record?.linked_worker || "" });
+  const { can } = usePerm();
+  const toForm = (record) => ({ username: record?.username || "", password: "", full_name: record?.full_name || "", role_id: record?.role_id || "", status: record?.status || "Hoạt động", team: record?.team || "", linked_worker: record?.linked_worker || "" });
+  const [f, setF] = useState(() => toForm(record));
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }));
+  // Mở ra là xem, bấm Sửa mới giữ khóa và tải bản mới nhất (docs/specs/khoa-sua-dung-chung.md)
+  const load = async () => {
+    try { setF(toForm(await users.get(record.id))); return true; }
+    catch (e) { toast.error("Lỗi tải tài khoản: " + e.message); return false; }
+  };
+  const mode = useEditMode(isEdit && `/users/${record.id}`, load);
   const [saving, guard] = useSaving();
   const save = async () => {
     if (!f.username) return toast.error("Nhập tài khoản");
     if (!isEdit && !f.password) return toast.error("Nhập mật khẩu");
     try {
-      if (isEdit) { await users.update(record.id, f); toast.success("Đã lưu thành công"); } // ở lại form
+      if (isEdit) { await users.update(record.id, f); toast.success("Đã lưu thành công"); mode.stop(); } // ở lại form
       else { const r = await users.create(f); toast.success("Đã lưu thành công"); onSaved(r?.id ? { ...f, password: "", id: r.id } : null); } // tạo mới → ở lại màn chi tiết của bản ghi vừa tạo
     } catch (e) { toast.error("Lỗi: " + e.message); }
   };
   return (
     <div className="space-y-5">
-      <PageHeader title={isEdit ? "Sửa tài khoản" : "Thêm tài khoản"} onBack={onBack}
-        actions={<button onClick={() => guard(save)} disabled={saving} className="btn-primary"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu"}</button>} />
+      <PageHeader title={!isEdit ? "Thêm tài khoản" : mode.editing ? "Sửa tài khoản" : "Chi tiết tài khoản"} onBack={onBack}
+        actions={!mode.editing ? can("sys_users", "edit") && <EditButton mode={mode} /> : <>
+          {isEdit && <button onClick={mode.stop} disabled={saving} className="btn-ghost">Hủy</button>}
+          <button onClick={() => guard(save)} disabled={saving || !mode.canSave} className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"><Save size={16} /> {saving ? "Đang lưu…" : "Lưu"}</button>
+        </>} />
+      <EditLockBar lock={mode.lock} onResume={mode.resume} />
+      <fieldset disabled={!mode.editing}>
       <Section title="Thông tin tài khoản">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
           <F label="Tài khoản" required><input className={inputCls} value={f.username} onChange={(e) => set("username", e.target.value)} placeholder="tên đăng nhập" /></F>
@@ -34,28 +50,29 @@ function UserForm({ record, roleList, teams, employees, onBack, onSaved }) {
           </F>
           <F label="Họ và tên"><input className={inputCls} value={f.full_name} onChange={(e) => set("full_name", e.target.value)} /></F>
           <F label="Vai trò">
-            <select className={inputCls} value={f.role_id} onChange={(e) => set("role_id", e.target.value)}>
+            <Select className={inputCls} value={f.role_id} onChange={(e) => set("role_id", e.target.value)}>
               <option value="">-- Chọn --</option>
               {roleList.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-            </select>
+            </Select>
           </F>
           <F label="Trạng thái">
-            <select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}><option>Hoạt động</option><option>Không hoạt động</option></select>
+            <Select className={inputCls} value={f.status} onChange={(e) => set("status", e.target.value)}><option>Hoạt động</option><option>Không hoạt động</option></Select>
           </F>
           <F label="Đội (giới hạn xem ở màn Thực thi)">
-            <select className={inputCls} value={f.team} onChange={(e) => set("team", e.target.value)}>
+            <Select className={inputCls} value={f.team} onChange={(e) => set("team", e.target.value)}>
               <option value="">-- Không giới hạn (xem tất cả) --</option>
               {(teams || []).map((t) => <option key={t}>{t}</option>)}
-            </select>
+            </Select>
           </F>
           <F label="Liên kết với công nhân (Báo cáo)">
-            <select className={inputCls} value={f.linked_worker} onChange={(e) => set("linked_worker", e.target.value)}>
+            <Select className={inputCls} value={f.linked_worker} onChange={(e) => set("linked_worker", e.target.value)}>
               <option value="">-- Không giới hạn --</option>
               {(employees || []).map((emp) => <option key={emp.name} value={emp.name}>{emp.name}</option>)}
-            </select>
+            </Select>
           </F>
         </div>
       </Section>
+      </fieldset>
     </div>
   );
 }

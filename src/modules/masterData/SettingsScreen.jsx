@@ -7,6 +7,7 @@ import { appSettingsApi } from "../../mesApi.js";
 import { inputCls, fmt, toast } from "../../ui.js";
 import { usePerm } from "../../perm.jsx";
 import { setAppSettings } from "../../appSettings.js";
+import ConflictNotice, { toastSaved } from "../../ConflictNotice.jsx";
 
 /* Cài đặt hệ thống (chỉ Admin) — sửa các giá trị nghiệp vụ trong app_settings.
    Danh sách mục do backend khai báo (core/lib/settings.js); màn này chỉ hiện + kiểm + lưu. */
@@ -113,6 +114,7 @@ function SettingsBody() {
   const [items, setItems] = useState(null);
   const [vals, setVals] = useState({});
   const [loadErr, setLoadErr] = useState("");
+  const [conflicts, setConflicts] = useState([]); // mục chưa lưu vì người khác vừa đổi
   const [saving, guard] = useSaving();
   const [logOpen, setLogOpen] = useState(false);
 
@@ -138,9 +140,10 @@ function SettingsBody() {
     if (bad.length) return toast.error(`Kiểm tra lại: ${bad.map((it) => it.label).join(", ")}`);
     if (!changed.length) return toast("Không có thay đổi");
     try {
-      const r = await appSettingsApi.save(Object.fromEntries(changed.map((it) => [it.key, vals[it.key]])));
+      const r = await appSettingsApi.save(Object.fromEntries(changed.map((it) => [it.key, vals[it.key]])), Object.fromEntries(changed.map((it) => [it.key, it.value])));
       setAppSettings(r.values); // có hiệu lực ngay cho các màn khác
-      toast.success(r.message || "Đã lưu cài đặt");
+      setConflicts(r.conflicts);
+      toastSaved(changed.length, r.conflicts, r.message || "Đã lưu cài đặt");
       await load();
     } catch (e) { toast.error("Lỗi lưu cài đặt: " + e.message); }
   };
@@ -153,6 +156,7 @@ function SettingsBody() {
           <button onClick={() => setVals(Object.fromEntries(items.map((it) => [it.key, it.value])))} disabled={!changed.length || saving} className="btn-ghost"><RotateCcw size={16} /> Hoàn tác</button>
           <button onClick={() => guard(save)} disabled={saving || !changed.length} className="btn-primary disabled:opacity-60"><Save size={16} /> {saving ? "Đang lưu…" : changed.length ? `Lưu (${changed.length} thay đổi)` : "Lưu"}</button>
         </>} />
+      <ConflictNotice lines={conflicts.map((c) => `${c.label}: ${c.by || "người khác"} vừa đổi thành “${c.value}”`)} onClose={() => setConflicts([])} />
       <Section title="Thông số" bodyClass="p-0">
         <table className="w-full text-sm">
           <tbody className="divide-y divide-slate-100">
